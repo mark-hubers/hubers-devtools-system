@@ -414,4 +414,87 @@ test_github_identity() {
     else
         fail_test "ISOLATION guarantee failed — state bled between config dirs"
     fi
+
+    ## --- PAT seeding: --expect is MANDATORY with --token-file / --stdin ---
+    ## A token for the wrong account still authenticates, so a silent bind would
+    ## make every later command run as someone else and look like it worked.
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        gh() { return 0; }
+        tf=\"\$(mktemp)\"; echo 'ghp_fake' > \"\$tf\"
+        ghid import svc1 --token-file \"\$tf\" > /dev/null 2>&1 && exit 1   ## must REFUSE
+        [[ -d \"\$GH_ID_HOME/svc1\" ]] && exit 1                            ## no stub dir
+        rm -f \"\$tf\"; rm -rf \"\${GH_ID_HOME:h}\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "ghid import refuses a PAT without --expect (and leaves no stub dir)"
+    else
+        fail_test "ghid import accepted a PAT with no --expect, or left a stub dir"
+    fi
+
+    ## --- PAT seeding: wrong account is REJECTED, dir removed, binding restored ---
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        gh() {
+            case \"\$1 \$2\" in
+                'auth login') cat > /dev/null; return 0 ;;
+                'auth status')
+                    echo '  ✓ Logged in to github.com account somebody-else (keyring)'
+                    echo '  - Active account: true' ;;
+            esac
+        }
+        _gh_id_use_quiet alpha || exit 1            ## bound to alpha first
+        prev=\"\$GH_CONFIG_DIR\"
+        tf=\"\$(mktemp)\"; echo 'ghp_fake' > \"\$tf\"
+        ghid import svc2 --token-file \"\$tf\" --expect SVC-EXPECTED > /dev/null 2>&1 && exit 1
+        [[ -d \"\$GH_ID_HOME/svc2\" ]] && exit 1                        ## dir removed
+        [[ \"\$GH_CONFIG_DIR\" == \"\$prev\" ]] || exit 1                 ## binding restored
+        rm -f \"\$tf\"; rm -rf \"\${GH_ID_HOME:h}\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "ghid import rejects a token for the WRONG account (dir removed, binding restored)"
+    else
+        fail_test "ghid import kept a wrong-account identity, or clobbered the prior binding"
+    fi
+
+    ## --- PAT seeding: matching --expect succeeds and binds ---
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        gh() {
+            case \"\$1 \$2\" in
+                'auth login') cat > /dev/null; return 0 ;;
+                'auth status')
+                    echo '  ✓ Logged in to github.com account SVC-EXPECTED (keyring)'
+                    echo '  - Active account: true' ;;
+            esac
+        }
+        tf=\"\$(mktemp)\"; echo 'ghp_fake' > \"\$tf\"
+        ghid import svc3 --token-file \"\$tf\" --expect SVC-EXPECTED > /dev/null 2>&1 || exit 1
+        [[ -d \"\$GH_ID_HOME/svc3\" ]] || exit 1
+        [[ \"\$GH_CONFIG_DIR\" == \"\$GH_ID_HOME/svc3\" ]] || exit 1
+        rm -f \"\$tf\"; rm -rf \"\${GH_ID_HOME:h}\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "ghid import seeds from a PAT when --expect matches"
+    else
+        fail_test "ghid import failed to seed from a PAT with a matching --expect"
+    fi
+
+    ## --- PAT seeding: an unreadable token file must not create an identity ---
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        gh() { return 0; }
+        ghid import svc4 --token-file /no/such/token/file --expect X > /dev/null 2>&1 && exit 1
+        [[ -d \"\$GH_ID_HOME/svc4\" ]] && exit 1
+        rm -rf \"\${GH_ID_HOME:h}\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "ghid import fails cleanly on an unreadable token file"
+    else
+        fail_test "ghid import mishandled an unreadable token file"
+    fi
 }

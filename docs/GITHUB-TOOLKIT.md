@@ -174,6 +174,8 @@ ghid push off        # back to your default git credential helper
 | `ghid use <name>` | Bind **this shell** to identity `<name>` (isolated config dir) |
 | `ghid login <name>` | Bind + browser-login a brand-new identity |
 | `ghid import <name> [account]` | Seed an identity from a token already in your global `gh` (no browser) |
+| `ghid import <name> --token-file F --expect <login>` | Seed from a **PAT you hold** for an account NOT in global `gh` (service accounts). No browser |
+| `ghid import <name> --stdin --expect <login>` | Same, token piped in. `--expect` is **required** on both PAT forms |
 | `ghid show` | Show this shell's identity + resolved account (default subcommand) |
 | `ghid list` | List all identities and their logged-in accounts |
 | `ghid clear` | Unbind — revert this shell to global `~/.config/gh` (also turns push routing off) |
@@ -248,8 +250,12 @@ All commands use `_gh_handle_error()` which detects:
 7. `ghid` identity dirs are created `700`; identity names are validated to a
    safe charset (no `..`, `/`, or leading slash) to prevent path traversal
    outside `$GH_ID_HOME`
-8. `ghid import` reads tokens via `gh auth token` and pipes them to
-   `gh auth login --with-token` — tokens are never placed in argv or logged
+8. `ghid import` reads tokens via `gh auth token` (or `--token-file`/`--stdin`)
+   and pipes them to `gh auth login --with-token` — tokens are never placed in
+   argv or logged, and `no_xtrace` covers the whole token path
+9. `--expect <login>` is **mandatory** when seeding from a PAT: a token for the
+   wrong account still authenticates, so the account is asserted after login and
+   the identity is deleted (and the previous binding restored) on a mismatch
 
 ---
 

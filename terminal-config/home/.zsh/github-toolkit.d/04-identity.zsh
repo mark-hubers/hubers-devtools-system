@@ -223,6 +223,7 @@ ghid() {
             echo "✓ This shell → identity '$name' (not logged in yet)"
             echo "  Log in:  ghid login $name      (browser)"
             echo "  Or seed: ghid import $name [account]   (reuse a global gh token)"
+            echo "  Or PAT:  ghid import $name --token-file FILE --expect <gh-login>"
          fi
          ## If push routing is on, it follows the new identity automatically
          ## (the git env is identity-independent — gh reads GH_CONFIG_DIR).
@@ -292,42 +293,103 @@ ghid() {
          ;;
 
       import)
-         local name="${1:-}" account="${2:-}"
+         local name="${1:-}"
+         [[ $# -gt 0 ]] && shift
+         local account="" tokfile="" expect="" use_stdin=0
+         while [[ $# -gt 0 ]]; do
+            case "$1" in
+               --token-file) tokfile="${2:-}"; shift 2 ;;
+               --stdin)      use_stdin=1; shift ;;
+               --expect)     expect="${2:-}"; shift 2 ;;
+               --*)          echo "✗ Unknown flag: $1"; return 1 ;;
+               *)            account="$1"; shift ;;
+            esac
+         done
          if [[ -z "$name" ]]; then
             echo "Usage: ghid import <name> [global-account]"
-            echo "  Seeds an isolated identity from a token already in your global gh."
-            echo "  No browser re-auth. Run 'ghlist' to see global accounts."
+            echo "       ghid import <name> --token-file FILE --expect <gh-login>"
+            echo "       ghid import <name> --stdin --expect <gh-login>"
+            echo ""
+            echo "  Seeds an isolated identity with NO browser window."
+            echo "  Default source: a token already in your global gh ('ghlist' lists them)."
+            echo "  --token-file / --stdin: a PAT you hold for an account that is NOT in"
+            echo "  global gh — a service account, for example."
+            echo "  --expect is REQUIRED with a PAT: a token for the wrong account still"
+            echo "  authenticates, so without the check every later command silently runs"
+            echo "  as someone else."
             return 1
          fi
          _gh_id_valid_name "$name" || { echo "✗ Invalid identity name: '$name'"; return 1; }
-         ## Read the token from the GLOBAL gh config — NOT whatever this shell is
-         ## currently bound to (a bound shell would otherwise copy ITS token into
-         ## the new identity = cross-identity bleed). Subshell unsets the binding.
-         local tok=""
-         if [[ -n "$account" ]]; then
-            tok="$(unset GH_CONFIG_DIR; gh auth token --user "$account" 2>/dev/null)"
-            if [[ -z "$tok" ]]; then
-               echo "✗ No token for global account '$account'. Try: ghlist"
-               return 1
-            fi
-         else
-            tok="$(unset GH_CONFIG_DIR; gh auth token 2>/dev/null)"
-            if [[ -z "$tok" ]]; then
-               echo "✗ No active global gh token to import. Log in globally first, or use: ghid login $name"
-               return 1
-            fi
-         fi
-         _gh_id_use_quiet "$name" || return 1
-         ## Disable xtrace locally so the token never reaches the trace stream.
-         setopt localoptions no_xtrace 2>/dev/null
-         if echo "$tok" | gh auth login --hostname github.com --git-protocol https --with-token 2>/dev/null; then
-            local acct
-            acct="$(_gh_id_account_in_dir "$GH_CONFIG_DIR")"
-            echo "✓ Identity '$name' seeded (github.com: ${acct:-unknown}). This shell is now bound to it."
-         else
-            echo "✗ Failed to seed identity '$name' from token"
+         if [[ -n "$tokfile" && $use_stdin -eq 1 ]]; then
+            echo "✗ Use --token-file OR --stdin, not both"
             return 1
          fi
+         ## no_xtrace covers the WHOLE token path below, not just the login call.
+         setopt localoptions no_xtrace 2>/dev/null
+         local tok=""
+         if [[ -n "$tokfile" || $use_stdin -eq 1 ]]; then
+            if [[ -z "$expect" ]]; then
+               echo "✗ --expect <gh-login> is required with --token-file / --stdin"
+               return 1
+            fi
+            if [[ -n "$tokfile" ]]; then
+               [[ -r "$tokfile" ]] || { echo "✗ Cannot read token file: $tokfile"; return 1; }
+               tok="$(tr -d '\r\n' < "$tokfile")"
+            else
+               if [[ -t 0 ]]; then
+                  echo "✗ --stdin given but stdin is a terminal. Pipe the token in."
+                  echo "  Never pass a token as an argument — argv reaches history and ps."
+                  return 1
+               fi
+               tok="$(tr -d '\r\n')"
+            fi
+            [[ -n "$tok" ]] || { echo "✗ Empty token"; return 1; }
+         else
+            ## Read the token from the GLOBAL gh config — NOT whatever this shell is
+            ## currently bound to (a bound shell would otherwise copy ITS token into
+            ## the new identity = cross-identity bleed). Subshell unsets the binding.
+            if [[ -n "$account" ]]; then
+               tok="$(unset GH_CONFIG_DIR; gh auth token --user "$account" 2>/dev/null)"
+               if [[ -z "$tok" ]]; then
+                  echo "✗ No token for global account '$account'. Try: ghlist"
+                  return 1
+               fi
+            else
+               tok="$(unset GH_CONFIG_DIR; gh auth token 2>/dev/null)"
+               if [[ -z "$tok" ]]; then
+                  echo "✗ No active global gh token to import. Log in globally first, or use: ghid login $name"
+                  return 1
+               fi
+            fi
+         fi
+         ## Remember the current binding and whether the dir already existed. A failed
+         ## seed must not leave this shell bound to a half-built identity, and must not
+         ## leave a stub dir behind that later reads as a real identity.
+         local prev_cfg="${GH_CONFIG_DIR:-}" prev_id="${GH_ACTIVE_IDENTITY:-}"
+         local existed=0
+         [[ -d "$(_gh_id_dir "$name")" ]] && existed=1
+         _gh_id_use_quiet "$name" || return 1
+         local new_dir="$GH_CONFIG_DIR" acct="" fail=""
+         if echo "$tok" | gh auth login --hostname github.com --git-protocol https --with-token 2>/dev/null; then
+            acct="$(_gh_id_account_in_dir "$GH_CONFIG_DIR")"
+            if [[ -n "$expect" && "$acct" != "$expect" ]]; then
+               fail="✗ Token belongs to '${acct:-unknown}', expected '$expect' — identity NOT kept"
+            fi
+         else
+            fail="✗ Failed to seed identity '$name' from token"
+         fi
+         if [[ -n "$fail" ]]; then
+            echo "$fail"
+            if [[ -n "$prev_cfg" ]]; then
+               export GH_CONFIG_DIR="$prev_cfg"
+               export GH_ACTIVE_IDENTITY="$prev_id"
+            else
+               unset GH_CONFIG_DIR GH_ACTIVE_IDENTITY
+            fi
+            (( existed )) || rm -rf "$new_dir"
+            return 1
+         fi
+         echo "✓ Identity '$name' seeded (github.com: ${acct:-unknown}). This shell is now bound to it."
          ;;
 
       show|"")
@@ -362,6 +424,7 @@ ghid() {
             echo "  (none yet)"
             echo ""
             echo "  Create one:  ghid login <name>   or   ghid import <name> [account]"
+            echo "               ghid import <name> --token-file FILE --expect <gh-login>"
             _gh_rule
             return 0
          fi
@@ -435,6 +498,9 @@ _gh_id_help() {
    echo "  ghid use <name>        Bind THIS shell to identity <name>"
    echo "  ghid login <name> [--scopes s]  Bind + browser-login (e.g. --scopes workflow)"
    echo "  ghid import <name> [a] Seed identity from a global gh token (no browser)"
+   echo "  ghid import <name> --token-file F --expect <login>   Seed from a PAT"
+   echo "                         (service accounts; --expect is required, it asserts"
+   echo "                          the token really belongs to that account)"
    echo "  ghid show              Show this shell's identity (default)"
    echo "  ghid list              List all identities + their accounts"
    echo "  ghid clear             Unbind (back to global ~/.config/gh)"
