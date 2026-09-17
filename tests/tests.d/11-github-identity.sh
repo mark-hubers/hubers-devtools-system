@@ -497,4 +497,117 @@ test_github_identity() {
     else
         fail_test "ghid import mishandled an unreadable token file"
     fi
+
+    ## --- PORTABILITY: the exact zsh option that broke ghid on 2026-09-16 ---
+    ## `ghid list` used a bare glob qualifier *(N/), which needs BARE_GLOB_QUAL.
+    ## That option is ON by default but OFF in some non-interactive zsh shells
+    ## (Claude Code's tool shell, for one) — there ghid died with "bad pattern".
+    if zsh -c "
+        unsetopt bareglobqual
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        mkdir -p \"\$GH_ID_HOME/alpha\" \"\$GH_ID_HOME/beta\"
+        gh() { return 1; }
+        out=\"\$(ghid list 2>&1)\" || exit 1
+        echo \"\$out\" | grep -q 'bad pattern' && exit 1
+        echo \"\$out\" | grep -q 'alpha' || exit 1
+        echo \"\$out\" | grep -q 'beta'  || exit 1
+        rm -rf \"\${GH_ID_HOME:h}\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: ghid list works with BARE_GLOB_QUAL off (the 2026-09-16 break)"
+    else
+        fail_test "ghid list still depends on BARE_GLOB_QUAL"
+    fi
+
+    ## --- PORTABILITY: the toolkit sources in BASH and defines ghid ---
+    if bash -c "
+        source \"$source_toolkit_file\" || exit 1
+        [ \"\$(type -t ghid)\" = function ] || exit 1
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: toolkit sources under bash and defines ghid"
+    else
+        fail_test "toolkit does not source under bash"
+    fi
+
+    ## --- PORTABILITY: core ghid subcommands under BASH ---
+    if bash -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        mkdir -p \"\$GH_ID_HOME/alpha\"
+        gh() { return 1; }
+        ghid list > /dev/null 2>&1 || exit 1
+        ghid use alpha  > /dev/null 2>&1 || exit 1
+        [ \"\$GH_CONFIG_DIR\" = \"\$GH_ID_HOME/alpha\" ] || exit 1
+        [ \"\$(ghid which)\" = alpha ] || exit 1
+        ghid clear > /dev/null 2>&1
+        [ -z \"\${GH_CONFIG_DIR:-}\" ] || exit 1
+        rm -rf \"\$(dirname \"\$GH_ID_HOME\")\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: bash — list/use/which/clear round-trip"
+    else
+        fail_test "ghid list/use/which/clear broken under bash"
+    fi
+
+    ## --- PORTABILITY: empty identity home yields NO literal-glob row (both shells) ---
+    if zsh -c "
+        for sh in zsh bash; do
+            \$sh -c '
+                source \"$source_toolkit_file\"
+                export GH_ID_HOME=\"\$(mktemp -d)/ids\"; mkdir -p \"\$GH_ID_HOME\"
+                gh() { return 1; }
+                out=\"\$(ghid list 2>&1)\" || exit 1
+                echo \"\$out\" | grep -q \"[*]\" && exit 1
+                exit 0
+            ' || exit 1
+        done
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: empty GH_ID_HOME lists nothing (no unmatched-glob row) in zsh AND bash"
+    else
+        fail_test "empty GH_ID_HOME produced a literal-glob row"
+    fi
+
+    ## --- PORTABILITY: .gh-id walk-up still terminates (the ${dir:h} -> ${dir%/*} fix) ---
+    ## ${x%/*} leaves "" at the root where zsh's :h leaves "/" — an unguarded
+    ## rewrite would loop forever or read the wrong file.
+    if bash -c "
+        source \"$source_toolkit_file\"
+        base=\"\$(mktemp -d)\"
+        mkdir -p \"\$base/a/b/c\"
+        echo 'alpha' > \"\$base/a/.gh-id\"
+        ## _gh_id_find_marker walks up from \$PWD and takes no argument
+        cd \"\$base/a/b/c\" || exit 1
+        found=\"\$(_gh_id_find_marker)\"
+        [ \"\$found\" = alpha ] || exit 1
+        ## deeper still, and with a comment + blank line ahead of the name
+        printf '# comment\\n\\n  beta  \\n' > \"\$base/a/b/.gh-id\"
+        found2=\"\$(_gh_id_find_marker)\"
+        [ \"\$found2\" = beta ] || exit 1
+        ## no marker above: must terminate at / and return empty, not hang
+        cd / || exit 1
+        nomark=\"\$(_gh_id_find_marker)\"
+        [ -z \"\$nomark\" ] || exit 1
+        rm -rf \"\$base\"
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: bash — .gh-id walk-up finds marker and terminates at root"
+    else
+        fail_test ".gh-id walk-up broken or non-terminating under bash"
+    fi
+
+    ## --- PORTABILITY: 'ghid auto' refuses cleanly under bash (no chpwd there) ---
+    if bash -c "
+        source \"$source_toolkit_file\"
+        out=\"\$(ghid auto on 2>&1)\"; rc=\$?
+        [ \$rc -ne 0 ] || exit 1
+        echo \"\$out\" | grep -qi 'needs zsh' || exit 1
+        exit 0
+    " 2>/dev/null; then
+        pass_test "PORTABILITY: bash — 'ghid auto' refuses with a clear message, not a crash"
+    else
+        fail_test "'ghid auto' does not degrade cleanly under bash"
+    fi
 }

@@ -57,7 +57,7 @@ _gh_id_current_name() {
    local cfg="${GH_CONFIG_DIR:-}"
    [[ -n "$cfg" ]] || return 0
    case "$cfg" in
-      "$GH_ID_HOME"/*) echo "${cfg:t}" ;;
+      "$GH_ID_HOME"/*) echo "${cfg##*/}" ;;
       *)               return 0 ;;
    esac
 }
@@ -157,7 +157,8 @@ _gh_id_find_marker() {
          return 0
       fi
       [[ "$dir" == "/" ]] && break
-      dir="${dir:h}"
+      dir="${dir%/*}"
+      [ -n "$dir" ] || dir="/"
    done
    return 0
 }
@@ -324,8 +325,16 @@ ghid() {
             echo "✗ Use --token-file OR --stdin, not both"
             return 1
          fi
-         ## no_xtrace covers the WHOLE token path below, not just the login call.
-         setopt localoptions no_xtrace 2>/dev/null
+         ## Keep the token out of the xtrace stream for the WHOLE path below, not
+         ## just the login call. zsh restores at function exit via localoptions;
+         ## bash has no such thing, so restore on RETURN instead.
+         if [ -n "${ZSH_VERSION:-}" ]; then
+            setopt localoptions no_xtrace 2>/dev/null
+         else
+            case "$-" in
+               *x*) set +x; trap 'set -x; trap - RETURN' RETURN ;;
+            esac
+         fi
          local tok=""
          if [[ -n "$tokfile" || $use_stdin -eq 1 ]]; then
             if [[ -z "$expect" ]]; then
@@ -433,8 +442,13 @@ ghid() {
          printf "  %-18s %-26s %s\n" "IDENTITY" "ACCOUNT" "ACTIVE"
          _gh_rule_light
          local d nm acct mark
-         for d in "$GH_ID_HOME"/*(N/); do
-            nm="${d:t}"
+         ## Portable listing: a bare glob qualifier (*(N/)) needs zsh's
+         ## BARE_GLOB_QUAL, which is NOT on in every zsh (it is off in some
+         ## non-interactive shells) and does not exist in bash at all. The
+         ## -d test also absorbs the unmatched-glob literal on an empty dir.
+         for d in "$GH_ID_HOME"/*; do
+            [ -d "$d" ] || continue
+            nm="${d##*/}"
             acct="$(_gh_id_account_in_dir "$d")"
             mark=""
             [[ "$nm" == "$current" ]] && mark="←  this shell"
@@ -457,6 +471,13 @@ ghid() {
          ;;
 
       auto)
+         ## chpwd hooks are a zsh feature. bash has no cd hook worth the name.
+         if [ -z "${ZSH_VERSION:-}" ]; then
+            echo "⚠ 'ghid auto' needs zsh — bash has no chpwd hook."
+            echo "  Per-repo binding still works explicitly:"
+            echo "    ghid use \"\$(grep -v '^#' .gh-id | head -1)\""
+            return 1
+         fi
          autoload -Uz add-zsh-hook 2>/dev/null
          case "$1" in
             on)

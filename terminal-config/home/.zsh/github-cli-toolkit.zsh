@@ -22,13 +22,28 @@
 # Run 'ghdoctor' to check dependencies.
 # ============================================================================
 
-## Load all toolkit modules in order
-local _gh_toolkit_dir="${0:a:h}/github-toolkit.d"
-if [[ -d "$_gh_toolkit_dir" ]]; then
-   local _gh_mod
-   for _gh_mod in "$_gh_toolkit_dir"/*.zsh; do
-      [[ -f "$_gh_mod" ]] && source "$_gh_mod"
-   done
-   unset _gh_mod
+## Load all toolkit modules in order.
+##
+## bash is supported for the IDENTITY half only (ghid). The other modules use
+## zsh-only syntax — `read "var?prompt"`, glob qualifiers, fzf widgets — and a
+## syntax error in any one of them aborts the whole `source`. So under bash we
+## load an explicit allow-list of the portable modules instead of globbing.
+## `local` is not valid outside a function in bash, so plain vars + unset.
+if [ -n "${ZSH_VERSION:-}" ]; then
+   _gh_toolkit_dir="${0:a:h}/github-toolkit.d"
+else
+   _gh_toolkit_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/github-toolkit.d"
 fi
-unset _gh_toolkit_dir
+
+if [ -d "$_gh_toolkit_dir" ]; then
+   if [ -n "${ZSH_VERSION:-}" ]; then
+      for _gh_mod in "$_gh_toolkit_dir"/*.zsh; do
+         [ -f "$_gh_mod" ] && . "$_gh_mod"
+      done
+   else
+      for _gh_mod in 00-ui.zsh 04-identity.zsh; do
+         [ -f "$_gh_toolkit_dir/$_gh_mod" ] && . "$_gh_toolkit_dir/$_gh_mod"
+      done
+   fi
+fi
+unset _gh_mod _gh_toolkit_dir
