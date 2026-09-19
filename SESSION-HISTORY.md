@@ -17,6 +17,12 @@
 
 - Shell policy written into `~/my-tools/CLAUDE.md`: zsh for everything sourced into the shell, bash (`set -euo pipefail`) for scripts that must run on Linux/CI/work Mac. Caliber's fast gate now runs `zsh -n` on zsh files instead of shellcheck (ace2 repo); the live hook has the same change pending Mark's unlock. Three `local x=$(...)` lines in `09-setup.zsh` split per SC2155.
 
+- **`--yes` on every installer** (`setup.sh`, `terminal-config/INSTALL.sh`, `lib/setup-utils.sh`, and each plugin's `setup.sh`): take every prompt's default, passed down from the master. Rehearsed on the Studio, then pulled + installed on the MacBook Pro over ssh (exit 0, 125/130 tests; the 5 failures are terraform/kubectl not installed there). Bookmark files copied so both Macs are identical.
+- **Favorites refreshed** (default in `favorites.zsh` + live `~/.zsh/my-favorites.txt`, copied to the MacBook): GitHub section now the `ghid` model plus ghvar/ghsecret/ghteam/ghprop/ghruleset/ghaudit; NAVIGATION covers `cd ...` and bm v2; duplicate SEARCH & FIND and SSH-transfer sections merged; dead `tree` and `vimode` entries removed; `fe`, `say`, `awsid`, `copilot-*`, `tls`/`tstudio`, `claude --remote-control` added. Every listed command verified to exist.
+- Tailscale `ExitNodeAllowLANAccess` set to true on the Studio (exit-node approval in the admin console is still pending, Mark's login).
+- Stream Deck: `buttons/two-mac.md` added to the streamdeck repo (rclaude, 2mac, viahome, tls). The buttons themselves are created in the Stream Deck app by hand, as with work-tunnel.md.
+- Shared shell history (atuin) NOT built: Homebrew's atuin 18.17 ships without the `server` subcommand; a separate `atuin-server` binary would be needed on the Studio.
+
 ### Still Open
 - Live `~/.zshrc` PRESERVE section still exports an Anthropic API key in plaintext (outside this repo; Mark's call).
 - `ghorgaudit` search paths are empty; the PowerShell module is at `clauda-workspaces/ghe/code/powershell/SCRM.GitHubOrg/`.

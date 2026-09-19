@@ -29,14 +29,18 @@ th git             | Git reference                 || th ssh          | SSH tunn
 th fzf             | FZF guide                     || th aws          | AWS toolkit help
 #
 #= NAVIGATION
-bm <n>          | Jump to bookmark              || bm <n> .     | Save current dir
-bm                 | List bookmarks (fzf)          || bmedit          | Edit bookmarks
-z <partial>        | Smart jump (zoxide)           || z -             | Previous dir
+cd ... / cd ....   | Up 2 / up 3 levels            || bm <n>          | Jump to bookmark (fuzzy)
+bm                 | fzf menu with preview         || bm <n> . --tag t| Save current dir + tag
+bm ls <tag>        | Bookmarks by tag              || bm ls --all     | Include other Mac's
+bm w host:/path    | Remote bookmark (ssh lands)   || bm scope <n> here| Only visible on this Mac
+z <partial>        | Smart jump (zoxide)           || bmcode <n>      | Open bookmark in VS Code
 #
 #= SSH & REMOTE
 socks <host>       | SOCKS proxy (browse via host) || tunnels         | List active tunnels
 forward 8080 h:p j | Port forward via jump         || tunnel-kill     | Kill all tunnels
-push file host:~   | Upload file (rsync)           || pull host:f .   | Download file
+push file host:~   | Upload + progress (rsync)     || pull host:f .   | Download + progress
+sync-to dir h:dir  | Sync folder TO remote         || sync-from h:d d | Sync folder FROM
+Cmd+Click file     | Download from SSH (iTerm2)    || Drag file in    | Upload to SSH dir
 ssh-tips           | SSH config examples           || ssh-setup       | Generate SSH key
 #
 #= DEVSETUP
@@ -49,7 +53,7 @@ ff "pat"           | Files containing pattern      || fname "*.ts"    | Find by 
 todo               | Find TODO/FIXME in code       || rg -t py "pat"  | Search Python only
 #
 #= FZF FINDERS
-fzf                | Fuzzy file finder             || fif <pat>       | Grep in files
+fe [query]         | Pick a file, open in $EDITOR  || fif <pat>       | Grep in files
 fh                 | Command history               || fkill           | Kill process
 Ctrl+T             | Insert file path              || Ctrl+R          | History search
 #
@@ -60,10 +64,13 @@ lazygit            | Git terminal UI               || gs              | git stat
 gco <branch>       | checkout branch               || gcob <n>        | checkout -b new
 glog               | Pretty log (30)               || th git          | Git help (recovery!)
 #
-#= GITHUB CLI
-ghlist             | List GitHub accounts          || ghadd           | Add account (guided)
-ghtest             | Test current account          || ghswitch        | Switch accounts
-ghauto             | Auto-switch by repo           || ghwho           | Current vs required
+#= GITHUB CLI (identity per shell, never gh auth switch)
+ghid use work      | Bind THIS shell to a login    || ghid show       | Which login is this shell
+ghid use personal  | ...or the personal login      || ghid push on    | git push as that login too
+ghprofile use <p>  | Org/mode profile (admin/dev)  || ghadmin <cmd>   | One-shot admin command
+ghvar list <org>   | Actions variables             || ghsecret list <org>| Secrets (names only)
+ghteam list <org>  | Teams + counts                || ghprop schema-list <org>| Custom properties
+ghruleset list <t> | Rulesets (export/apply/enforce)|| ghaudit keys    | Deploy-key audit (GHE)
 ghprs              | Browse PRs (fzf)              || ghpr            | Create PR
 ghhelp             | All GitHub commands           || th github       | GitHub docs
 #
@@ -74,13 +81,11 @@ kl <pod>           | Pod logs                      || kex <pod>       | Exec int
 #
 #= FILES & VIEWING
 bat <file>         | Cat + syntax highlight        || ll              | Better ls (eza)
-tree -L 2          | Tree depth 2                  || cat f | jq .    | Pretty JSON
+ll --tree -L 2     | Tree depth 2 (eza)            || jq . file.json  | Pretty JSON
 #
-#= SSH FILE TRANSFER (iTerm2)
-Cmd+Click file     | Download from SSH session     || Drag file in    | Upload to SSH dir
-iterm-setup-remote | Install utils on SSH server   || iterm-help      | Show transfer commands
-push file host:~   | Upload + progress (rsync)     || pull host:f .   | Download + progress
-sync-to dir h:dir  | Sync folder TO remote         || sync-from h:d d | Sync folder FROM
+#= EVERYDAY
+say <word>         | Pronounce a word              || awsid <handle>  | AWS identity (read-only)
+fav <section>      | Show one section              || favedit         | Edit this list
 #
 #= MARKDOWN
 mdpdf file.md      | Convert to PDF                || mdview file.md  | View in terminal
@@ -99,7 +104,6 @@ ciw / ci"          | Change word/inside quotes     || diw / di"       | Delete w
 ESC then w/b       | Jump word forward/back        || ESC then 0/$    | Start/end of line
 ESC then ciw       | Change word at cursor         || ESC then dw     | Delete word
 ESC then /text     | Search history backward       || ESC then n/N    | Next/prev match
-vimode / emacsmode | Toggle vi mode on/off         || Ctrl+R          | History search (always)
 th vim             | Full Vim reference guide      || th vimode       | Shell vi mode guide
 #
 #= NETWORK & AWS
