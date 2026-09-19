@@ -54,7 +54,8 @@ ghsetup() {
   export GITHUB_TOKEN="$gh_token"
   
   if gh api user &>/dev/null; then
-    local username=$(gh api user --jq '.login')
+    local username
+    username=$(gh api user --jq '.login')
     echo "✅ Configuration valid! Username: $username"
   else
     echo "❌ Configuration test failed"
@@ -65,22 +66,26 @@ ghsetup() {
   echo ""
   echo "Where to save configuration?"
   echo "  1. Current session only (temporary)"
-  echo "  2. Add to ~/.zshrc (persistent)"
-  echo "  3. Save to ~/.github_config file (recommended)"
+  echo "  2. macOS Keychain for the token + ~/.zshrc for the rest (recommended)"
+  echo "  3. Save to ~/.github_config file (chmod 600, token in plaintext)"
   echo ""
-  read "save_choice?Choice (1-3) [3]: "
-  save_choice=${save_choice:-3}
-  
+  read "save_choice?Choice (1-3) [2]: "
+  save_choice=${save_choice:-2}
+
   case $save_choice in
     2)
+      ## The token goes into Keychain (item github-token, service gh-toolkit,
+      ## the same slot a profile's keychain:github-token source reads). Only the
+      ## non-secret settings and a Keychain lookup are written to ~/.zshrc.
+      _gh_keychain_store github-token "$gh_token" || return 1
       echo "" >> ~/.zshrc
-      echo "# GitHub Configuration (added by ghsetup)" >> ~/.zshrc
+      echo "# GitHub Configuration (added by ghsetup; token lives in Keychain)" >> ~/.zshrc
       [[ "$gh_host" != "github.com" ]] && echo "export GH_HOST='$gh_host'" >> ~/.zshrc
       [[ "$gh_host" != "github.com" ]] && echo "export GITHUB_HOST='$gh_host'" >> ~/.zshrc
-      echo "export GITHUB_TOKEN='$gh_token'" >> ~/.zshrc
       echo "export GITHUB_ORG='$gh_org'" >> ~/.zshrc
       [[ -n "$gh_email" ]] && echo "export GITHUB_USER='$gh_email'" >> ~/.zshrc
-      echo "✅ Configuration added to ~/.zshrc"
+      _gh_keychain_zshrc_loader github-token
+      echo "✅ Token stored in Keychain; settings added to ~/.zshrc"
       ;;
     3)
       cat > ~/.github_config << EOF
@@ -144,7 +149,8 @@ ghconfig() {
   if [[ -n "$GITHUB_TOKEN" ]]; then
     echo "Token:        ✅ Set"
     if gh api user &>/dev/null; then
-      local username=$(gh api user --jq '.login')
+      local username
+      username=$(gh api user --jq '.login')
       echo "Authenticated: ✅ Valid ($username)"
     else
       echo "Authenticated: ❌ Invalid"
@@ -185,24 +191,26 @@ ghtoken() {
   echo ""
   echo "🧪 Testing token..."
   if GITHUB_TOKEN="$token" gh api user &>/dev/null; then
-    local username=$(GITHUB_TOKEN="$token" gh api user --jq '.login')
+    local username
+    username=$(GITHUB_TOKEN="$token" gh api user --jq '.login')
     echo "✅ Token works! Username: $username"
     echo ""
     
     echo "Where to store the token?"
     echo "  1. Current session only (temporary)"
-    echo "  2. Add to ~/.zshrc (persistent)"
-    echo "  3. Save to ~/.github_token file (secure)"
+    echo "  2. macOS Keychain (recommended; ~/.zshrc only gets a lookup line)"
+    echo "  3. Save to ~/.github_token file (chmod 600, plaintext)"
     echo ""
-    read "choice?Choice (1-3): "
-    
+    read "choice?Choice (1-3) [2]: "
+    choice=${choice:-2}
+
     case $choice in
       2)
-        echo "" >> ~/.zshrc
-        echo "# GitHub Token (added by ghtoken)" >> ~/.zshrc
-        echo "export GITHUB_TOKEN='$token'" >> ~/.zshrc
+        _gh_keychain_store github-token "$token" || return 1
+        _gh_keychain_zshrc_loader github-token
         export GITHUB_TOKEN="$token"
-        echo "✅ Token added to ~/.zshrc"
+        echo "✅ Token stored in Keychain (item github-token, service gh-toolkit)"
+        echo "   Profiles can read it with:  token: keychain:github-token"
         ;;
       3)
         echo "$token" > ~/.github_token

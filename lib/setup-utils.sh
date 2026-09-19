@@ -83,7 +83,22 @@ section() {
     echo ""
 }
 
+# -- Unattended mode. `--yes` / `-y` on any setup.sh, or DEVTOOLS_YES=1 in the
+# -- environment, makes every ask_yes_no take its default without stopping.
+# -- Exported so the master setup.sh passes it down to INSTALL.sh and plugins.
+# -- Usage in a script:  devtools_parse_yes "$@"
+devtools_parse_yes() {
+    local a
+    for a in "$@"; do
+        case "$a" in
+            --yes|-y) export DEVTOOLS_YES=1 ;;
+        esac
+    done
+    return 0
+}
+
 # Ask yes/no question, returns 0 for yes, 1 for no
+# -- Under DEVTOOLS_YES=1 the default answer is taken and shown, no read.
 ask_yes_no() {
     local prompt="$1"
     local default="${2:-y}"  # default to yes
@@ -92,6 +107,13 @@ ask_yes_no() {
         prompt="$prompt [Y/n] "
     else
         prompt="$prompt [y/N] "
+    fi
+
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]]; then
+        echo "${prompt}${default}  (--yes)"
+        REPLY="$default"
+        [[ "$REPLY" =~ ^[Yy]$ ]]
+        return $?
     fi
 
     echo -n "$prompt"

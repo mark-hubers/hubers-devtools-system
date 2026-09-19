@@ -5,6 +5,17 @@
 # It does NOT install tools - use bootstrap.sh for full setup or devsetup for tools
 #
 # SAFE TO RUN MULTIPLE TIMES
+#
+# Usage:  ./INSTALL.sh [--yes]     --yes (or DEVTOOLS_YES=1): install p10k
+#                                  without asking. Normally run via ../setup.sh
+
+for _arg in "$@"; do
+  case "$_arg" in
+    --yes|-y) export DEVTOOLS_YES=1 ;;
+    *) echo "Unknown option: $_arg"; exit 2 ;;
+  esac
+done
+unset _arg
 
 echo "🚀 Ultimate Terminal Setup - Powerlevel10k Edition"
 echo "══════════════════════════════════════════════════════════════"
@@ -259,9 +270,13 @@ else
     echo "Option 1: Install via Homebrew (recommended)"
     echo "  brew install powerlevel10k"
     echo ""
-    echo -n "Install via Homebrew now? (y/n) "
-    read -k 1 REPLY
-    echo ""
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]]; then
+      echo "Install via Homebrew now? (y/n) y  (--yes)"; REPLY=y
+    else
+      echo -n "Install via Homebrew now? (y/n) "
+      read -k 1 REPLY
+      echo ""
+    fi
     if [[ $REPLY =~ ^[Yy]$ ]]; then
       brew install powerlevel10k
       echo "✅ Powerlevel10k installed via Homebrew!"
@@ -270,9 +285,13 @@ else
     echo "Option 2: Install manually"
     echo "  git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/powerlevel10k"
     echo ""
-    echo -n "Install manually now? (y/n) "
-    read -k 1 REPLY
-    echo ""
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]]; then
+      echo "Install manually now? (y/n) y  (--yes)"; REPLY=y
+    else
+      echo -n "Install manually now? (y/n) "
+      read -k 1 REPLY
+      echo ""
+    fi
     if [[ $REPLY =~ ^[Yy]$ ]]; then
       git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/powerlevel10k
       echo "✅ Powerlevel10k installed manually!"

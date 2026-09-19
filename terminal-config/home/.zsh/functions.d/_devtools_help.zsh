@@ -119,7 +119,7 @@ termhelp() {
     "vscode:VSCode integration - code command shortcuts"
     "devtools:Dev utilities - lazygit, lazydocker, httpie, tldr"
     "tui:TUI apps - Terminal UI tools (btop, lazygit, gum, superfile)"
-    "github:GitHub CLI toolkit - 42 commands for PRs, issues, repos"
+    "github:GitHub CLI toolkit - identities, PRs, org vars/secrets/teams/properties/rulesets"
     "network:Network toolkit - 24 debugging commands (ports, DNS, SSL)"
     "aws:AWS SSO toolkit - 10 commands for AWS management"
     "iterm2:iTerm2 + SSH complete guide - tunnels, proxies, file transfer"

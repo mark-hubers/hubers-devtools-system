@@ -7,9 +7,11 @@
 # For custom functions, create your own file without _devtools_ prefix
 # ============================================================================
 
-# ff - Find files with preview
-# Usage: ff [query]
-ff() {
+# -- fe - Fuzzy-pick a file with preview, then open it in $EDITOR
+# -- Was "ff", which collided with the rg-based ff in _devtools_utils.zsh
+# -- (the one favorites and SEARCH-FIND.md describe). Renamed 2026-09-19.
+# Usage: fe [query]
+fe() {
     local file
     file=$(fd --type f --hidden --follow --exclude .git | \
         fzf --preview 'bat --color=always --style=numbers --line-range=:500 {}' \
@@ -72,7 +74,7 @@ _test_devtools_fzf() {
     local passed=0 failed=0
 
     # Test that functions are defined
-    for func in ff fh fif fkill fcd; do
+    for func in fe fh fif fkill fcd; do
         if typeset -f "$func" > /dev/null 2>&1; then
             ((passed++))
         else

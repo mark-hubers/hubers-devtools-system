@@ -324,7 +324,14 @@ tunnels() {
   echo "🚇 Active SSH Tunnels"
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   echo ""
-  ps aux | grep -E "ssh.*-[LRD]" | grep -v grep | sed 's/^/  /'
+  # -- Show only the command column, so keys and env never print
+  local found
+  found=$(ps -axo command | grep -E "^ssh.+(-[DLRN]|ProxyJump)" | grep -v grep)
+  if [[ -z "$found" ]]; then
+     echo "  (none)"
+  else
+     echo "$found" | sed 's/^/  /'
+  fi
 }
 
 # ====================================

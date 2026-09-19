@@ -469,32 +469,6 @@ _ghvar_import() {
    return 0
 }
 
-# --- Shared error handler (used by ghvar, ghsecret, ghteam) ---
-_gh_handle_error() {
-   local result="$1" context="$2"
-   if echo "$result" | grep -qi '401\|bad credentials'; then
-      echo "✗ Authentication failed — token expired or invalid"
-   elif echo "$result" | grep -qi 'rate limit'; then
-      echo "✗ Rate limited — wait a few minutes and retry"
-   elif echo "$result" | grep -qi '403\|forbidden'; then
-      echo "✗ Permission denied — admin token may lack required scope"
-      echo "  Needed: classic PAT with admin:org"
-   elif echo "$result" | grep -qi '404\|not found'; then
-      echo "✗ Not found — check target name and your access"
-   elif echo "$result" | grep -qi '422\|validation failed'; then
-      echo "✗ Validation error"
-      local msg
-      msg=$(echo "$result" | jq -r '.message // empty' 2>/dev/null)
-      [[ -n "$msg" ]] && echo "  API: $msg"
-      local errors
-      errors=$(echo "$result" | jq -r '.errors[]?.message // empty' 2>/dev/null)
-      [[ -n "$errors" ]] && echo "  Detail: $errors"
-   else
-      echo "✗ Failed to $context"
-      local msg
-      msg=$(echo "$result" | jq -r '.message // empty' 2>/dev/null)
-      [[ -n "$msg" ]] && echo "  API: $msg"
-   fi
-}
+# -- _gh_handle_error is defined once, in 02-infra.zsh (duplicate removed 2026-09-19)
 
 # ====================================

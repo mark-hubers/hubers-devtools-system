@@ -18,20 +18,10 @@ _show_project_status() {
     fi
 }
 
-# Hook into cd
-autoload -Uz add-zsh-hook
-
-# Create wrapper for cd
-_cd_with_status() {
-    # Actually change directory
-    builtin cd "$@" || return
-    # Show status if exists
-    _show_project_status
-}
-
-# Only show on manual cd, not on shell startup spam
-# Use chpwd hook which fires after directory change
+# -- Fire only for a human at a terminal. Scripts, agents, and piped
+# -- "zsh -ic 'cd x && cmd'" calls used to get the banner in their output.
 chpwd() {
+    [[ -o interactive && -t 1 ]] || return 0
     _show_project_status
 }
 

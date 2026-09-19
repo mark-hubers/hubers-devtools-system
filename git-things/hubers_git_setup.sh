@@ -15,7 +15,7 @@
 #   ~/any-other-folder/          → Personal (default)
 #   ~/git/personal/               → Personal (explicit, for reference)
 #   ~/git/your-work-org/            → Work (override)
-#   ~/git/bitbucket/             → Bitbucket (override)
+#   ~/git/alvaria/bitbucket/             → Bitbucket (override)
 #
 # To add another account:
 #   1. Add folder, email, key variables below
@@ -50,7 +50,7 @@ WORK_FOLDER="$HOME/git/your-work-org"
 BITBUCKET_NAME="your-username"
 BITBUCKET_EMAIL="you@example.com"
 BITBUCKET_KEY="$HOME/.ssh/git_bitbucket.pem"
-BITBUCKET_FOLDER="$HOME/git/bitbucket"
+BITBUCKET_FOLDER="$HOME/git/alvaria/bitbucket"
 
 # ============================================================================
 # CREATE FOLDERS
@@ -276,7 +276,7 @@ echo "   ~/hubers-devtools/        → Personal (default)"
 echo "   ~/anything-else/          → Personal (default)"
 echo "   ~/git/personal/            → Personal (explicit)"
 echo "   ~/git/your-work-org/         → Work"
-echo "   ~/git/bitbucket/          → Bitbucket"
+echo "   ~/git/alvaria/bitbucket/          → Bitbucket"
 echo ""
 echo "🔐 SSH Keys:"
 echo "   Personal:  $PERSONAL_KEY"

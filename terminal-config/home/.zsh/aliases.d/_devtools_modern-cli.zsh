@@ -102,10 +102,9 @@ else
   alias grip='grep -i'
 fi
 
-# fd (modern find)
-if command -v fd &> /dev/null; then
-  alias find='fd'
-fi
+# fd (modern find) — use `fd` by its real name. Do NOT alias find=fd: it shadows the
+# `find` coreutil and silently breaks `find ... -exec` in scripts/tools (same bug class
+# as the old paste=pbpaste shadow that dumped the clipboard). fd is already on PATH as `fd`.
 
 # zoxide history search
 if command -v zoxide &> /dev/null; then

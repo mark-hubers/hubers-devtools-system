@@ -45,12 +45,7 @@ expose() {
   ssh -R "$port:localhost:$port" -N -q "$host"
 }
 
-# Tunnel management
-tunnels() {
-  echo "Active SSH tunnels:"
-  ps aux | grep -E "ssh.+(-[DLRN]|ProxyJump)" | grep -v grep | awk '{for(i=11;i<=NF;i++) printf $i" "; print ""}'
-  [[ $(ps aux | grep -E "ssh.+(-[DLRN])" | grep -v grep | wc -l) -eq 0 ]] && echo "  (none)"
-}
+# -- tunnels() lives in network-toolkit.zsh (duplicate removed 2026-09-19)
 
 tunnel-kill() {
   local count=$(ps aux | grep -E "ssh.+-[DLRN]" | grep -v grep | wc -l)

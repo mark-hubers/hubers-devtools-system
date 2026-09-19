@@ -603,6 +603,26 @@ TEAMS:
   ghteam set-repo <org> <t> <r> <p> - Set team repo permission
   ghteam fix <org> <t> [--parent..] - Fix team parent/description
 
+CUSTOM PROPERTIES:
+  ghprop schema-list <org>          - Property definitions (table or --json)
+  ghprop schema-set <org> <n> ...   - Define/update a property (--type, --allowed-values)
+  ghprop repo-list [owner/repo]     - Values on a repo
+  ghprop repo-set <o/r> <n> <v>     - Set one value
+  ghprop bulk-set <org> <n> <v> --repos a,b  - One call, many repos
+
+RULESETS (org or repo; stock gh only reads these):
+  ghruleset list [target]           - Rulesets with id/enforcement
+  ghruleset show <target> <name|id> - Rules + conditions
+  ghruleset export <target> <name>  - Clean JSON to stdout (apply it elsewhere)
+  ghruleset apply <target> <file>   - Create or update by name (--dry-run)
+  ghruleset enforce <target> <n> active|evaluate|disabled
+  ghruleset reconcile plan|apply    - GHE 4-layer reconciler
+
+GHE AUDITS (read-only, run from the GHE workspace):
+  ghaudit access <login> --org <o>  - What can this identity see, and why
+  ghaudit keys [--json]             - Deploy keys past rotation / write-capable
+  ghaudit apps [--days N]           - Who installed or widened a GitHub App
+
   (target: org-name = org scope, owner/repo = repo, omit = current repo)
 
 ORGANIZATION (Work):

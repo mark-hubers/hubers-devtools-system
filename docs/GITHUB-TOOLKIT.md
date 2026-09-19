@@ -1,8 +1,9 @@
 # GitHub CLI Toolkit — Command Reference
 
-**File:** `terminal-config/home/.zsh/github-cli-toolkit.zsh`
-**Lines:** ~2900
-**Dependencies:** `gh` (required), `jq` (required), `fzf` (optional), `op` (optional)
+**Loader:** `terminal-config/home/.zsh/github-cli-toolkit.zsh` (sources every module in `github-toolkit.d/`)
+**Modules:** `github-toolkit.d/00-ui.zsh` … `11-rulesets.zsh` (13 files; run `ghhelp` for the live command list)
+**Dependencies:** `gh` (required), `jq` (required), `fzf` (optional). `yq` and brew `bash` only for `ghruleset reconcile` and `ghaudit access|keys|apps`, which run scripts from the GHE workspace.
+**Token sources for profiles:** `gh-auth`, `file:PATH`, `env:VAR`, `keychain:ITEM` (macOS Keychain, `security find-generic-password`). `op:` is declared in `03-profiles.zsh` but not implemented.
 
 ---
 
@@ -112,6 +113,55 @@ Secret values are never returned by the GitHub API.
 | `ghteam fix <org> <team> [--parent ..] [--description ..] [--dry-run]` | Fix orphaned teams | Yes |
 
 Permissions for `set-repo`: `pull`, `triage`, `push`, `maintain`, `admin`
+
+### ghprop — Custom Properties (added 2026-09-19)
+
+Adopted from `clauda-workspaces/ghe/buildout/lib/ghprop.sh`. Same subcommand names, rewired onto the toolkit: org-scope calls use the admin token, repo-scope calls use your identity, every write passes `_gh_require_admin` and lands in the audit log.
+
+| Command | Purpose |
+|---------|---------|
+| `ghprop schema-list <org> [--json]` | Property definitions as a table |
+| `ghprop schema-get <org> <name> [--json]` | One definition |
+| `ghprop schema-set <org> <name> [--type T] [--description D] [--required true\|false] [--default V] [--allowed-values a,b] [--dry-run]` | Define or update. `--default` is only sent with `--required true` (GitHub returns 422 otherwise) |
+| `ghprop schema-delete <org> <name> [--yes]` | Removes the definition and its value from every repo |
+| `ghprop repo-list [owner/repo] [--json]` | Values on a repo; omit for the current repo |
+| `ghprop repo-set <owner/repo> <name> <value> [--dry-run]` | One value. `a,b,c` becomes an array for multi_select |
+| `ghprop bulk-set <org> <name> <value> --repos a,b [--dry-run]` | One API call across repos |
+| `ghprop bulk-set <org> --payload FILE.json [--dry-run]` | Raw `{repository_names, properties}` body |
+
+### ghruleset — Rulesets (added 2026-09-19)
+
+Stock `gh ruleset` only has `list`, `view`, `check`. This module adds the writes through `gh api`, using the upsert-by-name logic from the GHE reconciler. Org targets use the admin token; repo targets use your identity.
+
+| Command | Purpose |
+|---------|---------|
+| `ghruleset list [target] [--json]` | Id, name, target, enforcement, source |
+| `ghruleset show <target> <name\|id> [--json]` | Rules and conditions |
+| `ghruleset export <target> <name\|id>` | Clean JSON on stdout (server fields stripped), ready for `apply` |
+| `ghruleset apply <target> <file.json> [--dry-run]` | Create or update; the file's `.name` decides which |
+| `ghruleset delete <target> <name\|id> [--yes]` | Remove |
+| `ghruleset enforce <target> <name\|id> active\|evaluate\|disabled [--dry-run]` | The safety dial |
+| `ghruleset reconcile plan\|apply [--repo NAME]` | Runs the GHE 4-layer reconciler in place |
+
+Copying a ruleset between repos:
+
+```bash
+ghruleset export alvaria-bu/scrm-core-actions scrm-baseline > baseline.json
+ghruleset apply  alvaria-bu/other-repo baseline.json --dry-run
+ghruleset apply  alvaria-bu/other-repo baseline.json
+ghruleset enforce alvaria-bu/other-repo scrm-baseline evaluate
+```
+
+### ghaudit — Audit log and GHE audits
+
+| Command | Purpose |
+|---------|---------|
+| `ghaudit log [--today \| --profile NAME]` | Local admin action log, `~/.gh-toolkit-audit.log` |
+| `ghaudit access <login> --org O` | What that identity can actually see, and why (DIRECT / TEAM / INHERITED) |
+| `ghaudit keys [--json] [--days N]` | Deploy keys past rotation, malformed, or write-capable |
+| `ghaudit apps [--json] [--days N] [--new-only]` | Who installed or widened a GitHub App |
+
+`access`, `keys`, `apps` run the audit scripts in the GHE workspace. Default location is `~/clauda-workspaces/ghe/buildout`; override with `GH_GHE_BUILDOUT`. They are read-only and need brew `bash` (4+).
 
 ### Utilities
 

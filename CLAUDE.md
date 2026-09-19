@@ -11,11 +11,15 @@
 - `terminal-config/home/.zshrc`
 - `terminal-config/home/.zsh/*.zsh`
 
-**Then run the installer to apply changes:**
+**Then run the installer to apply changes. One command, every repo, every time:**
 ```bash
-cd ~/my-tools/hubers-devtools-system/terminal-config
-./INSTALL.sh
+cd ~/my-tools/hubers-devtools-system && ./setup.sh --yes
 ```
+
+`--yes` (or `DEVTOOLS_YES=1`) takes every prompt's default and passes itself down to
+`terminal-config/INSTALL.sh` and to each plugin's `setup.sh`. Fresh Mac or upgrade,
+same command. `terminal-config/INSTALL.sh` is the inner step that copies the shell
+files; you can run it alone, but you never have to remember it.
 
 **Then test in a new terminal** (not just `source ~/.zshrc`).
 
@@ -68,8 +72,8 @@ All scripts use `#!/bin/zsh` (not bash). Key differences:
 
 After editing source files:
 ```bash
-# 1. Run installer
-cd ~/my-tools/hubers-devtools-system/terminal-config && ./INSTALL.sh
+# 1. Run installer (unattended)
+cd ~/my-tools/hubers-devtools-system && ./setup.sh --yes
 
 # 2. Test in new terminal or:
 zsh -c 'source ~/.zshrc' 2>&1 | grep -i "error\|parse"

@@ -12,6 +12,35 @@ _gh_chmod_600() {
    fi
 }
 
+## Store a secret in the macOS Keychain under service "gh-toolkit". The same
+## slot that a profile's `keychain:<item>` token source reads (03-profiles.zsh).
+## -U updates an existing item, so re-running ghtoken never leaves duplicates.
+_gh_keychain_store() {
+   local item="$1" secret="$2"
+   [[ -n "$item" && -n "$secret" ]] || { echo "✗ _gh_keychain_store needs <item> <secret>"; return 1; }
+   command -v security &>/dev/null || { echo "✗ 'security' not found (macOS Keychain only)"; return 1; }
+   if ! security add-generic-password -a "$item" -s "gh-toolkit" -w "$secret" -U 2>/dev/null; then
+      echo "✗ Keychain write failed for item '$item'"
+      return 1
+   fi
+   return 0
+}
+
+## Append a one-line Keychain lookup for GITHUB_TOKEN to ~/.zshrc, once.
+## The token itself is never written to disk by this path.
+_gh_keychain_zshrc_loader() {
+   local item="$1" rc="${2:-$HOME/.zshrc}"
+   local marker="# GitHub token from Keychain (gh-toolkit/$item)"
+   if grep -qF "$marker" "$rc" 2>/dev/null; then
+      return 0
+   fi
+   {
+      echo ""
+      echo "$marker"
+      echo "export GITHUB_TOKEN=\"\$(security find-generic-password -a '$item' -s 'gh-toolkit' -w 2>/dev/null)\""
+   } >> "$rc"
+}
+
 _gh_require_command() {
    local cmd="$1"
    local install_hint="${2:-Install and retry.}"

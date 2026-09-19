@@ -46,6 +46,7 @@ run_all_tests() {
     test_functions
     test_github_toolkit
     test_github_identity
+    test_github_properties_rulesets
     test_github_toolkit_integration
 
     # Print summary and exit with appropriate code
@@ -95,6 +96,9 @@ run_single_test() {
         identity|ghid|github-identity)
             test_github_identity
             ;;
+        properties|rulesets|ghprop|ghruleset)
+            test_github_properties_rulesets
+            ;;
         github-live|gh-live|github-integration)
             test_github_toolkit_integration
             ;;
@@ -110,6 +114,7 @@ run_single_test() {
             echo "  config      - Configuration preservation"
             echo "  asdf        - asdf version manager"
             echo "  functions   - Modular functions (.d directories)"
+            echo "  properties  - ghprop / ghruleset / ghaudit fronting (offline)"
             echo "  github      - GitHub CLI toolkit"
             echo "  github-live - GitHub toolkit live integration checks (opt-in)"
             echo ""

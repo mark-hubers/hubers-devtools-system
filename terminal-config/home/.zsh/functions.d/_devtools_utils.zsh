@@ -10,16 +10,20 @@
 # ============================================================================
 # Clipboard
 # ============================================================================
+# NOTE: do NOT shadow the `paste` coreutil (joins lines; used by scripts +
+# pipelines). Aliasing `paste` to the clipboard reader silently breaks them —
+# pipelines dump the clipboard instead of joining. Use `clip` (copy in) +
+# `clipout` (paste out); leave `paste`/`find`/etc. as the real tools.
 if command -v pbcopy &> /dev/null; then
   alias clip='pbcopy'
-  alias paste='pbpaste'
+  alias clipout='pbpaste'
   alias cb='clip'
 elif command -v xclip &> /dev/null; then
   alias clip='xclip -selection clipboard'
-  alias paste='xclip -selection clipboard -o'
+  alias clipout='xclip -selection clipboard -o'
 elif command -v wl-copy &> /dev/null; then
   alias clip='wl-copy'
-  alias paste='wl-paste'
+  alias clipout='wl-paste'
 fi
 
 # ============================================================================
@@ -84,23 +88,8 @@ alias notes-edit='${EDITOR:-vim} ~/notes.txt'
 # ============================================================================
 # Ports
 # ============================================================================
-port() {
-  if [[ -z "$1" ]]; then
-    echo "Usage: port <port-number>"
-    return 1
-  fi
-  lsof -i ":$1" || echo "Port $1 is not in use"
-}
-
-killport() {
-  if [[ -z "$1" ]]; then
-    echo "Usage: killport <port-number>"
-    return 1
-  fi
-  lsof -ti ":$1" | xargs kill -9 2>/dev/null
-  [[ $? -eq 0 ]] && echo "Killed processes on port $1" || echo "No processes on port $1"
-}
-
+# -- port and killport live in network-toolkit.zsh (interactive versions).
+# -- Duplicate copies were removed from here 2026-09-19.
 alias ports='lsof -i -P -n | grep LISTEN'
 
 # ============================================================================

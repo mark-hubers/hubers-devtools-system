@@ -17,6 +17,8 @@
 #     07-secrets.zsh   — ghsecret (list/set/delete)
 #     08-teams.zsh     — ghteam (list/show/add-member/remove-member/set-repo/fix)
 #     09-setup.zsh     — ghsetup, ghconfig, ghtoken
+#     10-properties.zsh— ghprop (custom properties: schema + repo values)
+#     11-rulesets.zsh  — ghruleset (list/show/export/apply/delete/enforce/reconcile)
 #
 # Dependencies: gh (required), jq (required), fzf (optional)
 # Run 'ghdoctor' to check dependencies.

@@ -421,8 +421,34 @@ ghaudit() {
          done
          _gh_rule
          ;;
+      ## The three GHE audits, fronted here so they sit with the rest of the gh
+      ## tooling. They are read-only and bash 4+; args pass straight through.
+      access|keys|apps)
+         local rel
+         case "$subcmd" in
+            access) rel="audits/audit-effective-access.sh" ;;
+            keys)   rel="audits/audit-deploy-keys.sh" ;;
+            apps)   rel="audits/audit-app-installs.sh" ;;
+         esac
+         local script
+         script=$(_gh_ghe_script "$rel") || return 1
+         local brew_bash="/opt/homebrew/bin/bash"
+         [[ -x "$brew_bash" ]] || brew_bash="bash"
+         "$brew_bash" "$script" "$@"
+         ;;
       *)
-         echo "Usage: ghaudit log [--today | --profile <name>]"
+         echo "📋 ghaudit — audit log and GHE audits"
+         echo ""
+         echo "  ghaudit log [--today | --profile <name>]   Local admin action log"
+         echo "  ghaudit access <login> [--org O] [--repo O/R] [--list]"
+         echo "                                             What can THIS identity actually see (DIRECT/TEAM/INHERITED)"
+         echo "  ghaudit keys [--json] [--days N] [--org O]  Deploy keys: overdue, due soon, malformed, write-capable"
+         echo "  ghaudit apps [--json] [--days N] [--new-only]"
+         echo "                                             Who installed or widened a GitHub App"
+         echo ""
+         echo "  access/keys/apps run the scripts in the GHE workspace (GH_GHE_BUILDOUT)."
+         [[ -n "$subcmd" && "$subcmd" != "help" ]] && return 1
+         return 0
          ;;
    esac
 }

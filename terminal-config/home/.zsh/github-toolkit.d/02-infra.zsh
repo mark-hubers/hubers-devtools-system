@@ -90,6 +90,22 @@ _gh_parse_target() {
    return 0
 }
 
+## Locate a script in Mark's GHE buildout workspace (reconcilers, audits).
+## The scripts stay there because they are bound to that workspace's YAML
+## declarations and state files; the toolkit only fronts them. Override the
+## location with GH_GHE_BUILDOUT. Prints the absolute path, or explains why not.
+_gh_ghe_script() {
+   local rel="$1"
+   local base="${GH_GHE_BUILDOUT:-$HOME/clauda-workspaces/ghe/buildout}"
+   local script="$base/$rel"
+   if [[ ! -f "$script" ]]; then
+      echo "✗ GHE script not found: $script" >&2
+      echo "  Clone the GHE workspace, or set GH_GHE_BUILDOUT=/path/to/ghe/buildout" >&2
+      return 1
+   fi
+   echo "$script"
+}
+
 ## Run gh or _gh_admin based on current scope
 _gh_scoped() {
    if [[ "$_GH_SCOPE" == "org" ]]; then

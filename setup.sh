@@ -5,7 +5,10 @@
 # The one script to set up your dev environment. Run it fresh or to fix things.
 #
 # Usage:
-#   ./setup.sh
+#   ./setup.sh            interactive (asks before each optional step)
+#   ./setup.sh --yes      unattended: take every prompt's default, and pass
+#                         --yes down to INSTALL.sh and every plugin's setup.sh
+#   DEVTOOLS_YES=1 ./setup.sh   same as --yes
 #
 # What this does:
 #   1. Detects your OS (macOS or Linux)
@@ -27,6 +30,23 @@
 # ============================================================================
 
 set -e
+
+# ============================================================================
+# Arguments
+# ============================================================================
+# -- --yes / -y or DEVTOOLS_YES=1: unattended. Every prompt takes its default.
+# -- Exported so INSTALL.sh and each plugin's setup.sh inherit it; they also
+# -- get --yes on their command line so it is visible in their output.
+SETUP_ARGS=()
+for _arg in "$@"; do
+    case "$_arg" in
+        --yes|-y)   export DEVTOOLS_YES=1 ;;
+        -h|--help)  sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *)          echo "Unknown option: $_arg  (try --help)"; exit 2 ;;
+    esac
+done
+unset _arg
+[[ "${DEVTOOLS_YES:-0}" == "1" ]] && SETUP_ARGS=(--yes)
 
 # ============================================================================
 # Configuration
@@ -106,6 +126,23 @@ success() { echo -e "${GREEN}✅ $1${NC}"; }
 warning() { echo -e "${YELLOW}⚠️  $1${NC}"; }
 error() { echo -e "${RED}❌ $1${NC}"; }
 info() { echo -e "${CYAN}ℹ️  $1${NC}"; }
+
+# -- confirm "question" [y|n]: prints the prompt, reads one key, returns 0 for
+# -- yes. Under DEVTOOLS_YES=1 it takes the default and says so instead.
+confirm() {
+    local question="$1" default="${2:-y}" hint
+    [[ "$default" == "y" ]] && hint="(Y/n)" || hint="(y/N)"
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]]; then
+        echo "$question $hint $default  (--yes)"
+        REPLY="$default"
+    else
+        echo -n "$question $hint "
+        read -k 1 REPLY
+        echo ""
+        [[ -z "$REPLY" || "$REPLY" == $'\n' ]] && REPLY="$default"
+    fi
+    [[ "$REPLY" =~ ^[Yy]$ ]]
+}
 action() { echo -e "${YELLOW}👉 ACTION NEEDED: $1${NC}"; }
 
 # Track manual actions needed
@@ -180,11 +217,7 @@ if [ "$ALREADY_INSTALLED" = true ]; then
     echo -e "${CYAN}${BOLD}setup.sh${NC} handles ${BOLD}BOTH${NC} fresh installs AND updates"
     echo -e "It's smart enough to skip what's already done."
     echo ""
-    echo -n "Continue with setup? (Y/n) "
-    read -k 1 REPLY
-    echo ""
-
-    if [[ $REPLY =~ ^[Nn]$ ]]; then
+    if ! confirm "Continue with setup?" y; then
         echo "Cancelled."
         exit 0
     fi
@@ -496,13 +529,9 @@ if [[ -d "$INSTALL_DIR/terminal-config" ]]; then
     echo "Found terminal configuration package."
     echo "This includes your custom .zshrc with 70+ functions, toolkits, and docs."
     echo ""
-    echo -n "Install terminal configuration? (y/n) "
-    read -k 1 REPLY
-    echo ""
-
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
+    if confirm "Install terminal configuration?" y; then
         cd "$INSTALL_DIR/terminal-config"
-        ./INSTALL.sh
+        ./INSTALL.sh "${SETUP_ARGS[@]}"
     else
         info "Skipped. You can install later with: cd $INSTALL_DIR/terminal-config && ./INSTALL.sh"
     fi
@@ -548,11 +577,7 @@ else
     done
     echo ""
 
-    echo -n "Set up all plugins? (Y/n) "
-    read -k 1 REPLY
-    echo ""
-
-    if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+    if confirm "Set up all plugins?" y; then
         for plugin_dir in "${PLUGINS_FOUND[@]}"; do
             plugin_name=$(grep "^NAME=" "${plugin_dir}.devtools-plugin" 2>/dev/null | cut -d'=' -f2 | tr -d '"')
             plugin_name="${plugin_name:-$(basename "$plugin_dir")}"
@@ -561,10 +586,10 @@ else
             echo -e "${BOLD}Setting up: $plugin_name${NC}"
 
             if [[ -x "${plugin_dir}setup.sh" ]]; then
-                (cd "$plugin_dir" && ./setup.sh)
+                (cd "$plugin_dir" && ./setup.sh "${SETUP_ARGS[@]}")
             elif [[ -f "${plugin_dir}setup.sh" ]]; then
                 chmod +x "${plugin_dir}setup.sh"
-                (cd "$plugin_dir" && ./setup.sh)
+                (cd "$plugin_dir" && ./setup.sh "${SETUP_ARGS[@]}")
             else
                 warning "No setup.sh found in $plugin_dir"
             fi

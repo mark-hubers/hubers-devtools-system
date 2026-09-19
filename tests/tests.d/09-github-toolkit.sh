@@ -31,10 +31,10 @@ test_github_toolkit() {
             ((mod_count++))
             zsh -n "$mod" > /dev/null 2>&1 || mod_fail=1
         done
-        if [[ $mod_fail -eq 0 && $mod_count -eq 11 ]]; then
-            pass_test "All 11 toolkit modules syntax-check clean"
+        if [[ $mod_fail -eq 0 && $mod_count -eq 13 ]]; then
+            pass_test "All 13 toolkit modules syntax-check clean"
         elif [[ $mod_fail -eq 0 ]]; then
-            fail_test "Toolkit module count is $mod_count (expected 11)"
+            fail_test "Toolkit module count is $mod_count (expected 13)"
         else
             fail_test "One or more toolkit modules failed zsh -n"
         fi
@@ -42,7 +42,7 @@ test_github_toolkit() {
         fail_test "Toolkit modules directory missing: $toolkit_modules_dir"
     fi
 
-    if zsh -c "source \"$source_toolkit_file\"; typeset -f ghdoctor ghvar ghsecret ghteam gh-as ghprofile ghadmin ghdev ghorgaudit ghaudit _gh_parse_target _gh_require_admin _gh_rule _gh_title _gh_kv _gh_flags_parse > /dev/null" > /dev/null 2>&1; then
+    if zsh -c "source \"$source_toolkit_file\"; typeset -f ghdoctor ghvar ghsecret ghteam ghprop ghruleset gh-as ghprofile ghadmin ghdev ghorgaudit ghaudit _gh_parse_target _gh_ghe_script _gh_require_admin _gh_rule _gh_title _gh_kv _gh_flags_parse > /dev/null" > /dev/null 2>&1; then
         pass_test "Key toolkit functions exist after load"
     else
         fail_test "Key toolkit functions missing after load"
