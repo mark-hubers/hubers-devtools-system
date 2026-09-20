@@ -32,6 +32,8 @@
   - Test 11 push-routing case made hermetic (clears inherited `GIT_CONFIG_*`). READMEs: stale counts replaced with measured ones. EXTENSION-TEMPLATE points at root `setup.sh` + marker. `~/.unison/zsh.prf` ignores `bookmark_stack.txt`, lock/temp files, `*.bak-*`, `*.v1-*`, `.devtools-manifest`.
   - Suite: 148 pass (was 136). Design change NOT made: splitting bookmarks per machine (an entry scoped to the other Mac lives in a file that machine never sees). Kept one shared file; scope is enforced on every read path instead.
 
+- **2026-09-20, bm "where does this work" rework** (Mark: one merged list of every Mac's bookmarks was hard to read): local saves default to THIS Mac (`--any` for repos cloned everywhere), remote saves are `any`; `bm ls` groups THIS MAC / OTHER MACS / REMOTE HOSTS with @studio/@mbp labels; `bm <name>` for a path on the other Mac ssh's there via `BM_HOST_SSH` (marks-mac-studio→studio, marks-macbook-pro→macbook; override in `~/.zshrc_local`); fzf menu shows a where column. Existing entries re-scoped from what actually exists on each Mac: ush and melanoma `any`, gh-broker/copilot-report/nxrm-xfer Studio-only. Test added for the routing and defaults. Favorites and DIRECTORY-JUMPING.md updated.
+
 ### Still Open
 - Live `~/.zshrc` PRESERVE section still exports an Anthropic API key in plaintext (outside this repo; Mark's call).
 - `ghruleset enforce` is still a read-modify-write PUT (the API has no partial update); window is one GET→PUT.

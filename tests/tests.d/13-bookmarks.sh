@@ -97,9 +97,31 @@ test_bookmarks() {
         [[ \"\$(_bm_get here | cut -d'|' -f6)\" == thishost ]] || exit 1
         cleanup; exit 0
     " > /dev/null 2>&1; then
-        pass_test "scope honoured on list AND jump; fuzzy never reaches other-host entries; re-save keeps scope"
+        pass_test "scope honoured on list; an unknown other host cannot be jumped to (no ssh alias); re-save keeps scope"
     else
-        fail_test "scope leaked on jump, fuzzy, or re-save"
+        fail_test "scope leaked on list, jump to an unknown host succeeded, or re-save lost scope"
+    fi
+
+    ## --- a local path on the OTHER Mac becomes an ssh jump through its alias; local saves default to here ---
+    if zsh -c "$prelude
+        BM_HOST_SSH[otherbox]=obox; BM_HOST_LABELS[otherbox]=ob
+        mkdir -p \"\$T/repo\"
+        bm mine \"\$T/repo\" > /dev/null || exit 1
+        [[ \"\$(_bm_get mine | cut -d'|' -f6)\" == thishost ]] || exit 1          # local default = this Mac
+        bm shared \"\$T/repo\" --any > /dev/null || exit 1
+        [[ \"\$(_bm_get shared | cut -d'|' -f6)\" == any ]] || exit 1
+        bm theirs \"\$T/repo\" --scope otherbox > /dev/null || exit 1
+        out=\$(bm theirs)
+        [[ \"\$out\" == *'is on ob; ssh obox'* ]] || exit 1
+        [[ \"\$out\" == *'[-t] [--] [obox]'* ]] || exit 1
+        [[ \"\$out\" == *\"cd -- '\$T/repo'\"* ]] || exit 1
+        bml | grep -q 'OTHER MACS' || exit 1
+        bml | grep -q 'THIS MAC' || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "local saves scope to this Mac (--any opts out); a bookmark on the other Mac ssh's there via BM_HOST_SSH; list is grouped"
+    else
+        fail_test "other-Mac routing, default scope, or grouped listing failed"
     fi
 
     ## --- fuzzy matches the NAME field only, literally ---

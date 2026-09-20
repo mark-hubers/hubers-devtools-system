@@ -29,10 +29,10 @@ th git             | Git reference                 || th ssh          | SSH tunn
 th fzf             | FZF guide                     || th aws          | AWS toolkit help
 #
 #= NAVIGATION
-cd ... / cd ....   | Up 2 / up 3 levels            || bm <n>          | Jump to bookmark (fuzzy)
-bm                 | fzf menu with preview         || bm <n> . --tag t| Save current dir + tag
-bm ls <tag>        | Bookmarks by tag              || bm ls --all     | Include other Mac's
-bm w host:/path    | Remote bookmark (ssh lands)   || bm scope <n> here| Only visible on this Mac
+cd ... / cd ....   | Up 2 / up 3 levels            || bm <n>          | Jump (here=cd, elsewhere=ssh)
+bm                 | fzf menu, grouped by where    || bm <n> . --tag t| Save current dir (this Mac)
+bm <n> . --any     | Save; exists on every Mac     || bm ls [tag]     | List: THIS MAC / OTHER / REMOTE
+bm w host:/path    | Remote host bookmark          || bm scope <n> any| Mark as present on all Macs
 z <partial>        | Smart jump (zoxide)           || bmcode <n>      | Open bookmark in VS Code
 #
 #= SSH & REMOTE

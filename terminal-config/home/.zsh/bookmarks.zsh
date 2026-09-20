@@ -32,6 +32,17 @@
 # A v1 file (name:path:count:timestamp) is migrated on first load; the
 # original is kept as bookmarks.txt.v1-<date>.
 #
+# Where a bookmark works (2026-09-20, after Mark found one merged list of
+# every Mac's bookmarks hard to read):
+#   - A local path is machine-specific, so saving one scopes it to THIS Mac
+#     unless you say --any (a repo you have cloned on every Mac).
+#   - A remote host:/path works from anywhere, so it is scope any.
+#   - The list is grouped: THIS MAC / OTHER MACS / REMOTE HOSTS, each entry
+#     tagged @studio, @mbp or @host.
+#   - `bm <name>` for something on the OTHER Mac ssh's you there, into that
+#     directory, using the BM_HOST_SSH alias for that machine. So every
+#     bookmark works from every Mac; the grouping only tells you how.
+#
 # Safety rules (each one closed a reviewed bug, 2026-09-19):
 #   - Every field is validated before it is written: no '|', newline or tab
 #     anywhere; names also reject ','. That holds for save, tag, scope, rename.
@@ -66,6 +77,25 @@ zmodload zsh/system 2>/dev/null
 # -- Short lowercase hostname, the key used for per-machine scope
 _bm_host() {
    command hostname -s 2>/dev/null | command tr '[:upper:]' '[:lower:]'
+}
+
+# -- Mark's machines: short label for display, and the ssh alias that reaches
+# -- each one from the others. Override or extend in ~/.zshrc_local:
+# --    BM_HOST_LABELS[my-new-mac]=mini; BM_HOST_SSH[my-new-mac]=mini
+typeset -gA BM_HOST_LABELS BM_HOST_SSH
+(( ${#BM_HOST_LABELS} )) || BM_HOST_LABELS=(marks-mac-studio studio marks-macbook-pro mbp)
+(( ${#BM_HOST_SSH} ))    || BM_HOST_SSH=(marks-mac-studio studio marks-macbook-pro macbook)
+
+# -- Display label for a scope: "any" stays "any", known hosts get their label
+_bm_label() {
+   local scope="$1"
+   [[ -z "$scope" || "$scope" == "any" ]] && { echo "any"; return; }
+   echo "${BM_HOST_LABELS[$scope]:-$scope}"
+}
+
+# -- ssh alias for another Mac's scope, or nothing if we do not know it
+_bm_ssh_alias() {
+   echo "${BM_HOST_SSH[$1]:-}"
 }
 
 _bm_now() {
@@ -160,15 +190,32 @@ _bm_visible() {
    [[ -z "$scope" || "$scope" == "any" || "$scope" == "$(_bm_host)" ]]
 }
 
-# -- Local dir exists, or remote (not checked). Prints ✓ / ✗ / ⇄
+# -- One mark per entry: ✓ local dir here, ✗ missing here, ⇄ reached by ssh
+# -- (a remote host, or a path that lives on another Mac)
 _bm_status_mark() {
-   local target="$1"
+   local target="$1" scope="${2:-any}"
    if _bm_is_remote "$target"; then
+      echo "⇄"
+   elif ! _bm_visible "$scope"; then
       echo "⇄"
    elif [[ -d "$target" ]]; then
       echo "✓"
    else
       echo "✗"
+   fi
+}
+
+# -- Which group an entry belongs to for display: here | other | remote,
+# -- or nothing for a remote bookmark scoped to another Mac (e.g. the
+# -- MacBook's "studio-tools" pointing at this very machine).
+_bm_group() {
+   local target="$1" scope="${2:-any}"
+   if _bm_is_remote "$target"; then
+      _bm_visible "$scope" && echo remote
+   elif _bm_visible "$scope"; then
+      echo here
+   else
+      echo other
    fi
 }
 
@@ -296,18 +343,22 @@ _bm_help() {
 
 JUMP / SAVE:
   bm                         Interactive fzf menu (preview: files + git status)
-  bm <name>                  Jump. Local = cd. Remote = ssh into host at that path
-  bm <name> <path>           Save a local directory
-  bm <name> .                Save current directory
+  bm <name>                  Jump. Here = cd. Other Mac or remote host = ssh into that dir
+  bm <name> <path>           Save a local directory (scoped to THIS Mac)
+  bm <name> . --any          Save current dir, and it exists on every Mac (git clone)
   bm .                       Quick save (uses folder name)
   bm <name> host:/path       Save a REMOTE directory (host = ssh config alias)
   bm <name> host:            Remote home directory
      ... --tag a,b           Tags on save
-     ... --here              Visible only on this machine
-     ... --scope <host|any>  Explicit scope
+     ... --any               Present on all Macs      ... --scope <host|any>
+
+WHERE THINGS ARE (the list is grouped):
+  THIS MAC       ✓ local paths that exist here (✗ = missing here)
+  OTHER MACS     ⇄ paths on the other Mac; bm <name> ssh's you there
+  REMOTE HOSTS   ⇄ host:/path bookmarks (work Mac etc.)
 
 FILTER / ORGANISE:
-  bm ls [tag] [--all]        List; by tag; --all includes other machines' entries
+  bm ls [tag]                List, grouped; optional tag filter
   bm tag <name> <a,b>        Set tags           bm untag <name>   Clear tags
   bm tags                    Every tag with its count
   bm scope <name> here|any|<host>
@@ -321,11 +372,12 @@ OTHER COMMANDS:
   bmcode <name>              Open in VS Code (remote via Remote-SSH)
 
 EXAMPLES:
-  bm devtools ~/my-tools/hubers-devtools-system --tag tools
-  bm wgit work-mac:/Users/mhubers/git --tag work
-  bm ace ~/.claude --here
+  bm devtools ~/my-tools/hubers-devtools-system --any   # cloned on both Macs
+  bm ace ~/.claude                                     # this Mac only
+  bm wgit work-mac:/Users/mhubers/git --tag work        # remote host
   bm ls work
   bm wgit                    # ssh work-mac, lands in /Users/mhubers/git
+  bm ace                     # from the other Mac: ssh's to this one, lands in ~/.claude
 EOF
 }
 
@@ -341,6 +393,7 @@ _bm_save() {
       case "$1" in
          --tag|--tags) [[ -n "${2:-}" ]] || { echo "❌ $1 needs a value"; return 1; }; tags="$2"; shift 2 ;;
          --here)       scope="here"; scope_given=1; shift ;;
+         --any)        scope="any"; scope_given=1; shift ;;
          --scope)      [[ -n "${2:-}" ]] || { echo "❌ --scope needs a value"; return 1; }; scope="$2"; scope_given=1; shift 2 ;;
          *)            echo "❌ Unknown option: $1"; return 1 ;;
       esac
@@ -396,13 +449,27 @@ _bm_save() {
       # -- keep the old scope unless the caller set one
       [[ $scope_given -eq 0 ]] && scope="$(_bm_f "$existing" 6)"
    fi
-   [[ -z "$scope" ]] && scope="any"
+   # -- Default: a local path belongs to THIS Mac; a remote target works anywhere
+   if [[ -z "$scope" ]]; then
+      if _bm_is_remote "$target"; then
+         scope="any"
+      else
+         scope="$(_bm_host)"
+         [[ -n "$scope" ]] || scope="any"
+      fi
+   fi
    [[ "$count" == <-> ]] || count=0
 
    _bm_put "$name" "${name}|${target}|${count}|$(_bm_now)|${tags}|${scope}" || return 1
    local extra=""
    [[ -n "$tags" ]] && extra+="  tags: $tags"
-   [[ "$scope" != "any" ]] && extra+="  scope: $scope"
+   if _bm_is_remote "$target"; then
+      extra+="  (remote host, works from any Mac)"
+   elif [[ "$scope" == "any" ]]; then
+      extra+="  (marked present on every Mac)"
+   else
+      extra+="  @$(_bm_label "$scope") only; from another Mac 'bm $name' will ssh here"
+   fi
    echo "✅ Bookmarked: $name → $target${extra}"
    echo "   Jump with: bm $name"
 }
@@ -464,20 +531,21 @@ _bm_scope() {
 _bm_jump() {
    local name="$1"
    local line
-   line="$(_bm_get "$name")"
+   line="$(_bm_get "$name" all)"
 
    if [[ -z "$line" ]]; then
-      # -- Fuzzy: case-insensitive substring on the NAME field only, visible rows only
+      # -- Fuzzy: case-insensitive substring on the NAME field only, every
+      # -- entry (all of them are reachable: here by cd, elsewhere by ssh)
       local matches match_count
-      matches="$(_bm_rows | BM_Q="$name" command awk -F'|' 'index(tolower($1), tolower(ENVIRON["BM_Q"])) > 0')"
+      matches="$(_bm_rows --all | BM_Q="$name" command awk -F'|' 'index(tolower($1), tolower(ENVIRON["BM_Q"])) > 0')"
       match_count="$(printf '%s' "$matches" | command grep -c '' 2>/dev/null)"
       if [[ "$match_count" -eq 1 ]]; then
          line="$matches"
          echo "🔍 Fuzzy matched: '$name' → '$(_bm_f "$line" 1)'"
       elif [[ "$match_count" -gt 1 ]]; then
          echo "🔍 Multiple matches for '$name':"
-         printf '%s\n' "$matches" | while IFS='|' read -r n t rest; do
-            echo "   • $n → $t"
+         printf '%s\n' "$matches" | while IFS='|' read -r n t c ts tg sc; do
+            echo "   • $n → $t  @$(_bm_label "$sc")"
          done
          echo ""
          echo "💡 Be more specific or use: bm <TAB>"
@@ -486,12 +554,8 @@ _bm_jump() {
    fi
 
    if [[ -z "$line" ]]; then
-      if [[ -n "$(_bm_get "$name" all)" ]]; then
-         echo "❌ Bookmark '$name' is scoped to another machine (bm ls --all)"
-      else
-         echo "❌ Bookmark '$name' not found"
-         echo "💡 Create it: bm $name /path   or   bm $name .   or   bm $name host:/path"
-      fi
+      echo "❌ Bookmark '$name' not found"
+      echo "💡 Create it: bm $name /path   or   bm $name .   or   bm $name host:/path"
       return 1
    fi
 
@@ -504,6 +568,19 @@ _bm_jump() {
    [[ "$count" == <-> ]] || count=0
    (( count++ ))
    _bm_put "$matched_name" "${matched_name}|${target}|${count}|$(_bm_now)|${tags}|${scope}"
+
+   # -- A local path that lives on the OTHER Mac: turn it into a remote jump
+   if ! _bm_is_remote "$target" && ! _bm_visible "$scope"; then
+      local via
+      via="$(_bm_ssh_alias "$scope")"
+      if [[ -z "$via" ]]; then
+         echo "❌ '$matched_name' is on $scope and I have no ssh alias for that machine"
+         echo "   Add one: BM_HOST_SSH[$scope]=<ssh Host alias>  (in ~/.zshrc_local)"
+         return 1
+      fi
+      echo "⇄  '$matched_name' is on $(_bm_label "$scope"); ssh $via → $target"
+      target="${via}:${target}"
+   fi
 
    if _bm_is_remote "$target"; then
       local host="${target%%:*}" rpath="${target#*:}"
@@ -547,12 +624,22 @@ _bm_interactive() {
       return 1
    fi
 
-   # -- Tab-delimited rows: name, target, tags, scope-marker
-   local rows
-   rows="$(_bm_rows | command awk -F'|' '{ printf "%s\t%s\t%s\t%s\n", $1, $2, ($5 == "" ? "-" : $5), ($6 == "" || $6 == "any" ? "" : "@" $6) }')"
+   # -- Tab-delimited rows: mark+where, name, target, tags. Every entry is
+   # -- listed (here first, then the other Mac, then remote hosts) because
+   # -- every entry can be jumped to.
+   local rows line name target tags scope grp
+   rows=""
+   for grp in here other remote; do
+      while IFS= read -r line; do
+         [[ -z "$line" ]] && continue
+         name="$(_bm_f "$line" 1)"; target="$(_bm_f "$line" 2)"; tags="$(_bm_f "$line" 5)"; scope="$(_bm_f "$line" 6)"
+         [[ "$(_bm_group "$target" "$scope")" == "$grp" ]] || continue
+         rows+="$(printf '%s @%s\t%s\t%s\t%s' "$(_bm_status_mark "$target" "$scope")" "$(_bm_label "$scope")" "$name" "$target" "${tags:--}")"$'\n'
+      done < <(_bm_rows --all)
+   done
 
    # -- Preview runs under $SHELL -c with no rc file, so keep it plain sh.
-   local preview='t={2}; case "$t" in
+   local preview='t={3}; case "$t" in
       /*) if [ -d "$t" ]; then
             if command -v eza >/dev/null 2>&1; then eza -la --git --group-directories-first --color=always "$t" | head -40; else ls -la "$t" | head -40; fi
             echo; git -C "$t" status -sb 2>/dev/null | head -8
@@ -561,12 +648,12 @@ _bm_interactive() {
    esac'
 
    local selection
-   selection="$(printf '%s\n' "$rows" | fzf --height=70% --reverse --delimiter='\t' \
+   selection="$(printf '%s' "$rows" | fzf --height=70% --reverse --delimiter='\t' \
       --with-nth=1,2,3,4 --tabstop=2 \
-      --prompt='📚 Bookmark> ' --header='name  target  tags  scope' \
+      --prompt='📚 Bookmark> ' --header='where  name  target  tags   (✓ here  ⇄ via ssh  ✗ missing here)' \
       --preview="$preview" --preview-window=right:55%:wrap)"
    [[ -z "$selection" ]] && return 1
-   _bm_jump "$(printf '%s' "$selection" | command cut -f1)"
+   _bm_jump "$(printf '%s' "$selection" | command cut -f2)"
 }
 
 # ============================================================================
@@ -574,16 +661,17 @@ _bm_interactive() {
 # ============================================================================
 
 bml() {
-   local tag="" show_all=0 a
+   local tag="" a
    for a in "$@"; do
       case "$a" in
-         --all) show_all=1 ;;
+         --all) ;;            # -- kept for muscle memory; every entry is listed now
          *)     tag="$a" ;;
       esac
    done
-   local title="📚 Your Bookmarks"
+   local me
+   me="$(_bm_label "$(_bm_host)")"
+   local title="📚 Your Bookmarks  (you are on: $me)"
    [[ -n "$tag" ]] && title+="  (tag: $tag)"
-   [[ $show_all -eq 1 ]] && title+="  (all machines)"
    echo "$title"
    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -592,20 +680,33 @@ bml() {
       echo "  (no bookmarks yet)"
       echo "💡 Create one: bm name /path   or   bm .   or   bm name host:/path"
    else
-      echo ""
-      _bm_rows "$@" | while IFS='|' read -r name target count ts tags scope; do
-         local mark extra=""
-         mark="$(_bm_status_mark "$target")"
-         [[ -n "$tags" ]] && extra+="  [$tags]"
-         [[ -n "$scope" && "$scope" != "any" ]] && extra+="  @$scope"
-         [[ "$count" == <-> && "$count" -gt 0 ]] && extra+="  (used $count)"
-         printf "  %s %-18s → %s%s\n" "$mark" "$name" "$target" "$extra"
+      local grp header shown line name target count ts tags scope mark extra
+      for grp in here other remote; do
+         case "$grp" in
+            here)   header="THIS MAC ($me)   ✓ cd   ✗ missing here" ;;
+            other)  header="OTHER MACS   ⇄ bm <name> ssh's you there" ;;
+            remote) header="REMOTE HOSTS   ⇄ ssh into host:/path" ;;
+         esac
+         shown=0
+         while IFS= read -r line; do
+            [[ -z "$line" ]] && continue
+            name="$(_bm_f "$line" 1)"; target="$(_bm_f "$line" 2)"; count="$(_bm_f "$line" 3)"
+            tags="$(_bm_f "$line" 5)"; scope="$(_bm_f "$line" 6)"
+            [[ "$(_bm_group "$target" "$scope")" == "$grp" ]] || continue
+            if [[ $shown -eq 0 ]]; then echo ""; echo "  $header"; shown=1; fi
+            mark="$(_bm_status_mark "$target" "$scope")"
+            extra=""
+            [[ -n "$tags" ]] && extra+="  [$tags]"
+            case "$grp" in
+               here)   [[ "$scope" == "any" ]] && extra+="  (all Macs)" ;;
+               other)  extra+="  @$(_bm_label "$scope")" ;;
+            esac
+            [[ "$count" == <-> && "$count" -gt 0 ]] && extra+="  (used $count)"
+            printf "  %s %-18s → %s%s\n" "$mark" "$name" "$target" "$extra"
+         done < <(_bm_rows --all ${tag:+"$tag"})
       done
-      local hidden
-      hidden="$(( $(command awk -F'|' 'NF >= 2' "$BOOKMARKS_FILE" | command wc -l) - $(_bm_rows "$@" | command wc -l) ))"
       echo ""
-      [[ $hidden -gt 0 && $show_all -eq 0 ]] && echo "  ($hidden hidden by tag/scope; bm ls --all shows every machine's)"
-      echo "💡 Jump: bm <name>  |  Tags: bm tags  |  Remove: bmrm <name>  |  ✓ local ⇄ remote ✗ missing"
+      echo "💡 Jump: bm <name>  |  Tags: bm tags  |  Remove: bmrm <name>  |  Save here-only: bm n .   all Macs: bm n . --any"
    fi
 
    if command -v zoxide &> /dev/null && [[ -z "$tag" ]]; then
