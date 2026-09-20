@@ -7,7 +7,7 @@ A modular dev environment framework for macOS (Linux coming soon). One command s
 - **One-command setup** - `./setup.sh` handles everything, safe to re-run
 - **Modern CLI tools** - eza, bat, fzf, ripgrep, delta, zoxide, and more
 - **Beautiful terminal** - Powerlevel10k prompt with Oh-My-Zsh
-- **Tool management** - `devsetup` command to install/manage 113+ dev tools
+- **Tool management** - `devsetup` command to install/manage 120+ dev tools (`devsetup categories` for the live count)
 - **Plugin system** - Auto-discovers extensions in `~/my-tools/`
 - **Test suite** - Verify your setup with `devsetup test`
 - **Idempotent** - Skips what's already installed, fixes what's broken
@@ -62,7 +62,8 @@ devsetup test
 The framework includes a test suite to verify everything is configured correctly:
 
 ```bash
-devsetup test           # Run all tests (56 checks)
+devsetup test           # Run all tests (the summary line prints the live count)
+devsetup verify         # Compare ~/.zsh with what INSTALL.sh wrote (drift check)
 devsetup test path      # Check PATH configuration only
 devsetup test tools     # Check core tools only
 devsetup test config    # Check config preservation only
@@ -138,7 +139,7 @@ hubers-devtools-system/
 │   ├── setup-utils.sh    ← Shared utilities
 │   └── test-utils.sh     ← Test framework
 ├── bin/devsetup          ← Tool manager command
-├── config/tools.yaml     ← Tool definitions (113 tools)
+├── config/tools.yaml     ← Tool definitions (executable: check/install strings are eval'd)
 ├── tests/                ← Test suite
 │   ├── test-runner.sh    ← Test orchestrator
 │   └── tests.d/          ← Individual test modules

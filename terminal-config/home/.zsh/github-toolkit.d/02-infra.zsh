@@ -43,18 +43,21 @@ _gh_parse_target() {
    target="${target%"${target##*[![:space:]]}"}"
 
    if [[ -z "$target" ]]; then
-      ## Try active profile's org first
-      if [[ -n "$GH_PROFILE_ORG" ]]; then
-         _GH_SCOPE="org"
-         _GH_API_PATH="/orgs/$GH_PROFILE_ORG/actions/variables"
-         _GH_TARGET_LABEL="$GH_PROFILE_ORG"
-         return 0
-      fi
-
-      ## Auto-detect from git remote
+      ## "omit = current repo" is what every help screen says, so the git
+      ## remote wins when there is one. The profile's org is the fallback for
+      ## a shell that is not inside a repo. (Reviewed 2026-09-19: the profile
+      ## used to win, and Mark's default shell always has one, so `ghruleset
+      ## list` with no target silently meant the whole org via the admin token.)
       local remote_url
       remote_url=$(git remote get-url origin 2>/dev/null)
       if [[ -z "$remote_url" ]]; then
+         if [[ -n "$GH_PROFILE_ORG" ]]; then
+            _GH_SCOPE="org"
+            _GH_API_PATH="/orgs/$GH_PROFILE_ORG/actions/variables"
+            _GH_TARGET_LABEL="$GH_PROFILE_ORG"
+            echo "ℹ  No target and not in a git repo: using profile org '$GH_PROFILE_ORG'" >&2
+            return 0
+         fi
          echo "✗ No target specified, no active profile, and not in a git repo"
          echo "  Run: ghprofile use <name>  or specify a target"
          return 1

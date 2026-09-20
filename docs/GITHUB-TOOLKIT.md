@@ -116,7 +116,7 @@ Permissions for `set-repo`: `pull`, `triage`, `push`, `maintain`, `admin`
 
 ### ghprop — Custom Properties (added 2026-09-19)
 
-Adopted from `clauda-workspaces/ghe/buildout/lib/ghprop.sh`. Same subcommand names, rewired onto the toolkit: org-scope calls use the admin token, repo-scope calls use your identity, every write passes `_gh_require_admin` and lands in the audit log.
+Adopted from `clauda-workspaces/ghe/buildout/lib/ghprop.sh`. Same subcommand names, rewired onto the toolkit: org-scope calls use the admin token and pass the `_gh_require_admin` guardrail; repo-scope calls (`repo-list`, `repo-set`) run as your own identity, like `ghvar`. Every write lands in the audit log. Values are never guessed to be arrays: pass `--multi` to split `a,b,c` for a multi_select property. Flags may appear anywhere on the line.
 
 | Command | Purpose |
 |---------|---------|

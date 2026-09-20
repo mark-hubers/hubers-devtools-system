@@ -10,22 +10,21 @@
 #                         --yes down to INSTALL.sh and every plugin's setup.sh
 #   DEVTOOLS_YES=1 ./setup.sh   same as --yes
 #
-# What this does:
-#   1. Detects your OS (macOS or Linux)
-#   2. Installs Homebrew (if needed)
-#   3. Installs ZSH and makes it default shell
-#   4. Installs Oh-My-Zsh with plugins
-#   5. Installs Powerlevel10k
-#   6. Installs core CLI tools
-#   7. Sets up framework and devsetup command
-#   8. Installs terminal configuration
-#   9. Discovers and offers to set up plugins (work-tunnel, etc.)
-#  10. Installs global git pre-commit hook (gitleaks secret scanning)
+# What this does (the 12 steps printed while it runs):
+#   1. Detects your OS (macOS or Linux)      7. Core CLI tools
+#   2. Homebrew (if needed)                  8. Framework + devsetup command
+#   3. ZSH as default shell                  9. Terminal configuration (INSTALL.sh)
+#   4. Oh-My-Zsh + plugins                  10. fzf key bindings
+#   5. Powerlevel10k                        11. Plugin discovery (~/my-tools/*/.devtools-plugin)
+#   6. asdf version manager                 12. Global git pre-commit hook (gitleaks)
+#
+# Under --yes, steps that need a password (sudo, chsh, a Homebrew bootstrap
+# without cached sudo) are skipped and listed as manual actions at the end.
 #
 # Optional (not run automatically):
 #   - Git multi-account setup: git-things/hubers_git_setup.sh
 #     See docs/GIT-MULTI-ACCOUNT.md for manual setup guide
-#
+### HELP END
 # SAFE TO RUN MULTIPLE TIMES - checks before doing anything
 # ============================================================================
 
@@ -41,7 +40,7 @@ SETUP_ARGS=()
 for _arg in "$@"; do
     case "$_arg" in
         --yes|-y)   export DEVTOOLS_YES=1 ;;
-        -h|--help)  sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)  sed -n '2,/^### HELP END/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)          echo "Unknown option: $_arg  (try --help)"; exit 2 ;;
     esac
 done
@@ -247,15 +246,23 @@ else
         fi
     fi
     
-    echo "Installing Homebrew..."
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    
-    # Add Homebrew to PATH for this session
-    if [[ -f "${BREW_PREFIX}/bin/brew" ]]; then
-        eval "$(${BREW_PREFIX}/bin/brew shellenv)"
+    # -- The Homebrew bootstrap asks for RETURN and then for sudo. Under --yes
+    # -- NONINTERACTIVE=1 removes the first; the second needs a cached sudo
+    # -- credential, otherwise it would hang, so it becomes a manual action.
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]] && ! sudo -n true 2>/dev/null; then
+        warning "Homebrew is not installed and sudo is not cached; skipping under --yes"
+        add_manual_action "Install Homebrew: /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"  then re-run ./setup.sh --yes"
+    else
+        echo "Installing Homebrew..."
+        NONINTERACTIVE="${DEVTOOLS_YES:-}" /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+        # Add Homebrew to PATH for this session
+        if [[ -f "${BREW_PREFIX}/bin/brew" ]]; then
+            eval "$(${BREW_PREFIX}/bin/brew shellenv)"
+        fi
+
+        success "Homebrew installed"
     fi
-    
-    success "Homebrew installed"
 fi
 
 # Make sure brew is in PATH for rest of script
@@ -284,20 +291,25 @@ ZSH_PATH=$(which zsh)
 if [[ "$CURRENT_SHELL" != "zsh" ]]; then
     warning "Your default shell is $CURRENT_SHELL, not zsh"
     echo ""
-    
-    # Add zsh to /etc/shells if needed
-    if ! grep -q "$ZSH_PATH" /etc/shells 2>/dev/null; then
-        echo "Adding $ZSH_PATH to /etc/shells..."
-        echo "$ZSH_PATH" | sudo tee -a /etc/shells
-    fi
-    
-    echo "Changing default shell to zsh..."
-    if chsh -s "$ZSH_PATH"; then
-        success "Default shell changed to zsh"
-        add_manual_action "Log out and log back in for shell change to take effect"
+
+    # -- Both steps below prompt for a password; never block under --yes.
+    if [[ "${DEVTOOLS_YES:-0}" == "1" ]]; then
+        add_manual_action "Make zsh the default shell: grep -q '$ZSH_PATH' /etc/shells || echo '$ZSH_PATH' | sudo tee -a /etc/shells; chsh -s '$ZSH_PATH'"
     else
-        warning "Could not change shell automatically"
-        add_manual_action "Run: chsh -s $ZSH_PATH"
+        # Add zsh to /etc/shells if needed
+        if ! grep -q "$ZSH_PATH" /etc/shells 2>/dev/null; then
+            echo "Adding $ZSH_PATH to /etc/shells..."
+            echo "$ZSH_PATH" | sudo tee -a /etc/shells
+        fi
+
+        echo "Changing default shell to zsh..."
+        if chsh -s "$ZSH_PATH"; then
+            success "Default shell changed to zsh"
+            add_manual_action "Log out and log back in for shell change to take effect"
+        else
+            warning "Could not change shell automatically"
+            add_manual_action "Run: chsh -s $ZSH_PATH"
+        fi
     fi
 else
     success "ZSH is already your default shell"
@@ -544,8 +556,19 @@ fi
 # ============================================================================
 print_step 11 "Plugin Discovery"
 
-# Find the my-tools directory (parent of this script's location)
-MY_TOOLS_DIR="$(dirname "$INSTALL_DIR")"
+# -- Plugins live in ~/my-tools (README). Scan there when it exists; fall back
+# -- to the parent of this checkout only when it does not. In copy mode the
+# -- parent would have been $HOME, which swept every top-level home folder.
+if [[ -d "$HOME/my-tools" ]]; then
+    MY_TOOLS_DIR="$HOME/my-tools"
+else
+    MY_TOOLS_DIR="$(dirname "$INSTALL_DIR")"
+fi
+
+# -- Read one field from a plugin's .devtools-plugin marker
+_plugin_field() {
+    grep "^${2}=" "${1}.devtools-plugin" 2>/dev/null | cut -d'=' -f2- | tr -d '"'
+}
 
 # Look for plugins (directories with .devtools-plugin marker)
 PLUGINS_FOUND=()
@@ -579,19 +602,30 @@ else
 
     if confirm "Set up all plugins?" y; then
         for plugin_dir in "${PLUGINS_FOUND[@]}"; do
-            plugin_name=$(grep "^NAME=" "${plugin_dir}.devtools-plugin" 2>/dev/null | cut -d'=' -f2 | tr -d '"')
+            plugin_name=$(_plugin_field "$plugin_dir" NAME)
             plugin_name="${plugin_name:-$(basename "$plugin_dir")}"
+            plugin_version=$(_plugin_field "$plugin_dir" VERSION)
+            plugin_platforms=$(_plugin_field "$plugin_dir" PLATFORMS)
+            plugin_script=$(_plugin_field "$plugin_dir" SETUP_SCRIPT)
+            plugin_script="${plugin_script:-setup.sh}"
 
             echo ""
-            echo -e "${BOLD}Setting up: $plugin_name${NC}"
+            echo -e "${BOLD}Setting up: $plugin_name${NC}${plugin_version:+ v$plugin_version}"
 
-            if [[ -x "${plugin_dir}setup.sh" ]]; then
-                (cd "$plugin_dir" && ./setup.sh "${SETUP_ARGS[@]}")
-            elif [[ -f "${plugin_dir}setup.sh" ]]; then
-                chmod +x "${plugin_dir}setup.sh"
-                (cd "$plugin_dir" && ./setup.sh "${SETUP_ARGS[@]}")
+            # -- Honour the marker: a macos-only plugin does not run on Linux
+            if [[ -n "$plugin_platforms" && "$plugin_platforms" != "both" && "$plugin_platforms" != *"$OS"* ]]; then
+                info "Skipped: $plugin_name is for $plugin_platforms, this is $OS"
+                continue
+            fi
+
+            if [[ -f "${plugin_dir}${plugin_script}" ]]; then
+                [[ -x "${plugin_dir}${plugin_script}" ]] || chmod +x "${plugin_dir}${plugin_script}"
+                if ! (cd "$plugin_dir" && "./${plugin_script}" "${SETUP_ARGS[@]}"); then
+                    warning "$plugin_name: ${plugin_script} exited with an error"
+                    add_manual_action "Re-run: cd $plugin_dir && ./${plugin_script}"
+                fi
             else
-                warning "No setup.sh found in $plugin_dir"
+                warning "No ${plugin_script} found in $plugin_dir"
             fi
         done
     else
@@ -657,8 +691,12 @@ echo ""
 if [[ ${#MANUAL_ACTIONS[@]} -gt 0 ]]; then
     echo -e "${BOLD}${YELLOW}📋 Manual Actions Required:${NC}"
     echo ""
-    for i in "${!MANUAL_ACTIONS[@]}"; do
-        echo -e "   $((i+1)). ${MANUAL_ACTIONS[$i]}"
+    # -- zsh arrays are 1-based and have no ${!arr[@]} (that is bash; it was a
+    # -- "bad substitution" crash at the end of every run with manual actions)
+    local _n=1
+    for _action in "${MANUAL_ACTIONS[@]}"; do
+        echo -e "   ${_n}. ${_action}"
+        (( _n++ ))
     done
     echo ""
 fi

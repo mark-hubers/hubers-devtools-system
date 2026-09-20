@@ -159,18 +159,24 @@ install_asdf_version() {
     fi
 }
 
-# Check if yq is installed (we need it to parse YAML)
+# Check if yq is installed (we need it to parse YAML).
+# -- Only the install commands may install it (ensure_yq --install); a
+# -- read-only command like `check` or `search` must never mutate the machine.
 ensure_yq() {
     if ! cmd_exists yq; then
-        echo -e "${YELLOW}Installing yq (required to parse tool manifest)...${NC}"
-        if cmd_exists brew; then
-            brew install yq
+        if [[ "${1:-}" == "--install" ]] && cmd_exists brew; then
+            echo -e "${YELLOW}Installing yq (required to parse tool manifest)...${NC}"
+            brew install yq || { error "brew install yq failed"; exit 1; }
         else
-            error "Please install Homebrew first, then run this again"
+            error "yq is required to read config/tools.yaml. Install it: brew install yq"
             exit 1
         fi
     fi
 }
+
+# -- config/tools.yaml is executable, not passive data: the check, install_manual
+# -- and post_install strings are run with eval. Treat edits to it like edits
+# -- to this script.
 
 # Parse tool from YAML
 get_tools_in_category() {
@@ -253,6 +259,7 @@ cmd_check() {
     if [[ $missing_required -gt 0 ]]; then
         warning "You have $missing_required required tools missing!"
         echo -e "Run ${BOLD}devsetup install${NC} to install them"
+        return 1
     else
         success "All required tools are installed!"
     fi
@@ -261,8 +268,8 @@ cmd_check() {
 cmd_install() {
     print_header
     print_section "Installing Required Tools"
-    
-    ensure_yq
+
+    ensure_yq --install
     
     local to_install=()
     
@@ -315,8 +322,8 @@ cmd_install() {
 cmd_install_all() {
     print_header
     print_section "Installing ALL Tools"
-    
-    ensure_yq
+
+    ensure_yq --install
     
     for category in $(get_all_categories); do
         for tool in $(get_tools_in_category "$category"); do
@@ -376,40 +383,63 @@ install_tool() {
     # Handle tap first if needed
     if [[ -n "$tap" && "$tap" != "null" ]]; then
         echo "  Adding tap: $tap"
-        brew tap "$tap" 2>/dev/null || true
+        if ! brew tap "$tap" 2>/dev/null; then
+            warning "brew tap $tap failed; continuing"
+        fi
     fi
-    
+
+    # -- A failed install used to be swallowed by `|| true` and then reported
+    # -- as success. Now it is reported as a failure and returns 1.
     # Install via Homebrew
     if [[ -n "$brew_pkg" && "$brew_pkg" != "null" ]]; then
         if [[ "$is_cask" == "true" ]]; then
             echo "  Installing cask: $brew_pkg"
-            brew install --cask "$brew_pkg" 2>&1 | while read line; do echo "    $line"; done || true
+            if ! brew install --cask "$brew_pkg" 2>&1 | sed 's/^/    /'; then
+                error "brew install --cask $brew_pkg failed"
+                log "FAILED install $name (cask $brew_pkg)"
+                return 1
+            fi
         else
             echo "  Installing formula: $brew_pkg"
-            brew install "$brew_pkg" 2>&1 | while read line; do echo "    $line"; done || true
+            if ! brew install "$brew_pkg" 2>&1 | sed 's/^/    /'; then
+                error "brew install $brew_pkg failed"
+                log "FAILED install $name (formula $brew_pkg)"
+                return 1
+            fi
         fi
     # Install via manual command
     elif [[ -n "$manual_install" && "$manual_install" != "null" ]]; then
         echo "  Running manual install..."
-        echo "$manual_install" | while read cmd; do
-            [[ -n "$cmd" ]] && eval "$cmd"
-        done
+        local cmd
+        while IFS= read -r cmd; do
+            [[ -n "$cmd" ]] || continue
+            if ! eval "$cmd"; then
+                error "manual install step failed: $cmd"
+                log "FAILED install $name (manual: $cmd)"
+                return 1
+            fi
+        done <<< "$manual_install"
     else
         warning "No install method found for $name"
         return 1
     fi
-    
+
     # Run post-install commands
     if [[ -n "$post_install" && "$post_install" != "null" ]]; then
         echo "  Running post-install..."
-        yq eval '.'$category'[] | select(.name == "'$name'") | .post_install[]' "$TOOLS_FILE" 2>/dev/null | while read cmd; do
+        local cmd
+        while IFS= read -r cmd; do
             if [[ -n "$cmd" && "$cmd" != "null" ]]; then
                 echo "    → $cmd"
-                eval "$cmd" 2>&1 | while read line; do echo "      $line"; done || true
+                if ! eval "$cmd" 2>&1 | sed 's/^/      /'; then
+                    error "post-install step failed: $cmd"
+                    log "FAILED post-install $name ($cmd)"
+                    return 1
+                fi
             fi
-        done
+        done < <(yq eval '.'$category'[] | select(.name == "'$name'") | .post_install[]' "$TOOLS_FILE" 2>/dev/null)
     fi
-    
+
     success "Installed: $name"
     log "Successfully installed $name"
 }
@@ -427,8 +457,8 @@ cmd_outdated() {
     
     if cmd_exists asdf; then
         echo ""
-        echo "Checking asdf plugins..."
-        asdf plugin update --all 2>/dev/null || true
+        echo "asdf plugins installed: $(asdf plugin list 2>/dev/null | tr '\n' ' ')"
+        echo "  (read-only here; refresh plugin definitions with: devsetup asdf-update)"
     fi
 }
 
@@ -461,15 +491,15 @@ cmd_update() {
 }
 
 cmd_add() {
-    local tool="$1"
-    
+    local tool="${1:-}"
+
     if [[ -z "$tool" ]]; then
         error "Usage: devsetup add <tool-name>"
         return 1
     fi
-    
-    ensure_yq
-    
+
+    ensure_yq --install
+
     # Find the tool in the manifest
     for category in $(get_all_categories); do
         for t in $(get_tools_in_category "$category"); do
@@ -479,17 +509,18 @@ cmd_add() {
                     return 0
                 fi
                 install_tool "$category" "$tool"
-                return 0
+                return $?
             fi
         done
     done
-    
+
     error "Tool '$tool' not found in manifest"
     info "Use 'devsetup search $tool' to search, or add it to config/tools.yaml"
+    return 1
 }
 
 cmd_search() {
-    local query="$1"
+    local query="${1:-}"
     
     if [[ -z "$query" ]]; then
         error "Usage: devsetup search <query>"
@@ -543,8 +574,8 @@ cmd_categories() {
 }
 
 cmd_list() {
-    local category="$1"
-    
+    local category="${1:-}"
+
     if [[ -z "$category" ]]; then
         cmd_categories
         return
@@ -798,8 +829,51 @@ cmd_interactive() {
     
     if [[ -n "$selection" ]]; then
         local cmd="${selection%%:*}"
-        "cmd_$cmd"
+        # -- menu names use dashes, functions use underscores (install-all)
+        "cmd_${cmd//-/_}"
     fi
+}
+
+# -- Compare ~/.zsh against the manifest INSTALL.sh wrote. Catches a file
+# -- edited in place, and a stale copy pushed over by the other Mac's Unison.
+cmd_verify() {
+    local manifest="$HOME/.zsh/.devtools-manifest"
+    print_section "Install Verification"
+    if [[ ! -f "$manifest" ]]; then
+        error "No manifest at $manifest. Run: ./setup.sh --yes"
+        return 1
+    fi
+    local commit installed
+    commit=$(awk '/^commit /{print $2}' "$manifest")
+    installed=$(awk '/^installed /{print $2}' "$manifest")
+    echo -e "Installed commit: ${BOLD}${commit}${NC}  at ${installed}"
+    local head
+    head=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
+    if [[ "$head" != "$commit" ]]; then
+        warning "Repo is at $head, installed is $commit: run ./setup.sh --yes"
+    fi
+    local drift=0 missing=0 ok=0 line sum f
+    while IFS= read -r line; do
+        [[ "$line" =~ ^[0-9a-f]{64} ]] || continue
+        sum="${line%% *}"
+        f="${line#*  }"
+        if [[ ! -f "$HOME/.zsh/$f" ]]; then
+            echo -e "  ${RED}✗ missing${NC}  $f"
+            missing=$((missing + 1))
+        elif [[ "$(cd "$HOME/.zsh" && shasum -a 256 "$f" | cut -d' ' -f1)" != "$sum" ]]; then
+            echo -e "  ${YELLOW}✗ changed${NC}  $f"
+            drift=$((drift + 1))
+        else
+            ok=$((ok + 1))
+        fi
+    done < "$manifest"
+    echo ""
+    echo -e "  ${GREEN}$ok unchanged${NC}, ${YELLOW}$drift changed${NC}, ${RED}$missing missing${NC}"
+    if [[ $drift -gt 0 || $missing -gt 0 ]]; then
+        warning "Installed files differ from what INSTALL.sh wrote. Edit the repo, then ./setup.sh --yes"
+        return 1
+    fi
+    success "Installed files match the manifest"
 }
 
 cmd_help() {
@@ -814,8 +888,9 @@ cmd_help() {
     echo "  remove <t>     Remove a tool (uses brew uninstall)"
     echo "  search <q>     Search for tools"
     echo ""
-    echo "  outdated       Show outdated packages"
-    echo "  update         Update all packages (brew + asdf)"
+    echo "  outdated       Show outdated packages (read-only)"
+    echo "  update         brew update/upgrade/cleanup + refresh asdf plugin definitions"
+    echo "  verify         Compare ~/.zsh with the install manifest (drift check)"
     echo "  sync           Sync shell config files (.d directories)"
     echo "  validate       Check for alias/function conflicts"
     echo ""
@@ -1056,6 +1131,7 @@ main() {
         update)          cmd_update ;;
         sync)            cmd_sync ;;
         validate)        cmd_validate ;;
+        verify)          cmd_verify ;;
         add)             cmd_add "$@" ;;
         remove)          brew uninstall "$@" ;;
         search)          cmd_search "$@" ;;
@@ -1068,8 +1144,9 @@ main() {
         asdf-update)     cmd_asdf_update ;;
         tool-versions)   cmd_tool_versions ;;
         help|--help|-h)  cmd_help ;;
-        *)               error "Unknown command: $cmd"; cmd_help ;;
+        *)               error "Unknown command: $cmd"; cmd_help; return 2 ;;
     esac
 }
 
 main "$@"
+exit $?

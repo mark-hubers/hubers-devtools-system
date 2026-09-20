@@ -13,6 +13,12 @@
 ## API surface (docs.github.com, "Rules"):
 ##   GET/POST            /orgs/{org}/rulesets          /repos/{owner}/{repo}/rulesets
 ##   GET/PUT/DELETE      /orgs/{org}/rulesets/{id}     /repos/{owner}/{repo}/rulesets/{id}
+##
+## Reviewed 2026-09-19: listings paginate (--paginate --slurp), repo listings
+## ask for includes_parents=false so an inherited org ruleset can never be the
+## one a repo-scope PUT/DELETE hits, a name that matches more than one ruleset
+## is an error instead of head -1, JSON goes through printf never echo, and
+## export propagates the API status instead of jq's.
 
 ## Resolve target into _GH_RS_PATH (the rulesets collection URL) and _GH_RS_LABEL.
 ## Org target uses the admin token; repo target uses your identity (repo admin).
@@ -20,64 +26,96 @@ _gh_ruleset_path() {
    _gh_parse_target "${1:-}" || return 1
    if [[ "$_GH_SCOPE" == "org" ]]; then
       _GH_RS_PATH="/orgs/$_GH_TARGET_LABEL/rulesets"
+      _GH_RS_LIST_QS="per_page=100"
    else
       _GH_RS_PATH="/repos/$_GH_TARGET_LABEL/rulesets"
+      ## -- Never let an inherited org ruleset into a repo-scope name lookup
+      _GH_RS_LIST_QS="per_page=100&includes_parents=false"
    fi
    _GH_RS_LABEL="$_GH_TARGET_LABEL"
 }
 
 ## gh or _gh_admin by scope, with the toolkit error handler. $1=method $2=path [$3=body]
+## stdout carries only the JSON; stderr is kept aside for the error handler.
 _gh_ruleset_api() {
    local method="$1" api_path="$2" body="${3:-}" context="${4:-call rulesets API}"
-   local result rc
+   local result rc errfile
+   errfile=$(mktemp)
    if [[ -n "$body" ]]; then
-      result=$(echo "$body" | _gh_scoped api --method "$method" "$api_path" --input - 2>&1); rc=$?
+      result=$(printf '%s' "$body" | _gh_scoped api --method "$method" "$api_path" --input - 2>"$errfile"); rc=$?
    else
-      result=$(_gh_scoped api --method "$method" "$api_path" 2>&1); rc=$?
+      result=$(_gh_scoped api --method "$method" "$api_path" 2>"$errfile"); rc=$?
    fi
    if [[ $rc -ne 0 ]]; then
-      _gh_handle_error "$result" "$context"
+      _gh_handle_error "$result$(cat "$errfile")" "$context"
+      rm -f "$errfile"
       return 1
    fi
-   echo "$result"
+   rm -f "$errfile"
+   printf '%s\n' "$result"
 }
 
-## Turn a name-or-id into an id. Sets _GH_RS_ID. Names are matched exactly.
+## Every ruleset on the target, all pages, as one JSON array.
+_gh_ruleset_list_all() {
+   local result rc errfile
+   errfile=$(mktemp)
+   result=$(_gh_scoped api --method GET "$_GH_RS_PATH?$_GH_RS_LIST_QS" --paginate --slurp 2>"$errfile"); rc=$?
+   if [[ $rc -ne 0 ]]; then
+      _gh_handle_error "$result$(cat "$errfile")" "list rulesets for $_GH_RS_LABEL"
+      rm -f "$errfile"
+      return 1
+   fi
+   rm -f "$errfile"
+   ## -- --slurp gives an array of pages; flatten. A single page without
+   ## -- --slurp support is already a flat array, so handle both.
+   printf '%s\n' "$result" | jq 'if (type == "array" and length > 0 and (.[0] | type) == "array") then add else . end'
+}
+
+## Turn a name-or-id into an id. Sets _GH_RS_ID. Names are matched exactly and
+## must be unique; use the numeric id to pick one of several.
 _gh_ruleset_resolve_id() {
    local ref="$1"
    if [[ "$ref" == <-> ]]; then
       _GH_RS_ID="$ref"
       return 0
    fi
-   local listing
-   listing=$(_gh_ruleset_api GET "$_GH_RS_PATH?per_page=100" "" "list rulesets for $_GH_RS_LABEL") || return 1
-   _GH_RS_ID=$(echo "$listing" | jq -r --arg n "$ref" '.[] | select(.name==$n) | .id' | head -1)
-   if [[ -z "$_GH_RS_ID" ]]; then
+   local listing ids n
+   listing=$(_gh_ruleset_list_all) || return 1
+   ids=$(printf '%s\n' "$listing" | jq -r --arg n "$ref" '.[] | select(.name==$n) | .id')
+   n=$(printf '%s' "$ids" | grep -c '' 2>/dev/null)
+   if [[ -z "$ids" ]]; then
       echo "✗ No ruleset named '$ref' on $_GH_RS_LABEL"
       echo "  See: ghruleset list $_GH_RS_LABEL"
       return 1
    fi
+   if [[ "$n" -gt 1 ]]; then
+      echo "✗ '$ref' matches $n rulesets on $_GH_RS_LABEL: $(printf '%s' "$ids" | tr '\n' ' ')"
+      echo "  Use the numeric id instead"
+      return 1
+   fi
+   _GH_RS_ID="$ids"
 }
 
-## Strip the server-side fields so an exported ruleset can be re-applied as-is.
+## Keep only the fields a create/update accepts (allow-list, so a new
+## server-side field can never leak into the next PUT).
 _gh_ruleset_clean() {
-   jq 'del(.id, .node_id, .created_at, .updated_at, ._links, .source, .source_type, .current_user_can_bypass)'
+   jq '{name, target, enforcement, bypass_actors, conditions, rules} | with_entries(select(.value != null))'
 }
 
 _ghruleset_list() {
    _gh_flags_parse "$@"
    _gh_ruleset_path "${_GH_F_POS[1]:-}" || return 1
    local result
-   result=$(_gh_ruleset_api GET "$_GH_RS_PATH?per_page=100" "" "list rulesets for $_GH_RS_LABEL") || return 1
-   if [[ $_GH_F_JSON -eq 1 ]]; then echo "$result"; return 0; fi
+   result=$(_gh_ruleset_list_all) || return 1
+   if [[ $_GH_F_JSON -eq 1 ]]; then printf '%s\n' "$result"; return 0; fi
    _gh_title "📏 Rulesets: $_GH_RS_LABEL"
-   if [[ "$(echo "$result" | jq 'length')" -eq 0 ]]; then
+   if [[ "$(printf '%s\n' "$result" | jq 'length')" -eq 0 ]]; then
       echo "  (none)"
       return 0
    fi
    printf "  %-8s %-32s %-8s %-10s %s\n" "ID" "NAME" "TARGET" "ENFORCE" "SOURCE"
    _gh_rule_light
-   echo "$result" | jq -r '.[] | [.id, .name, (.target // "-"), .enforcement, (.source_type // "-")] | @tsv' | \
+   printf '%s\n' "$result" | jq -r '.[] | [.id, .name, (.target // "-"), .enforcement, (.source_type // "-")] | @tsv' | \
       while IFS=$'\t' read -r id name target enf src; do
          printf "  %-8s %-32s %-8s %-10s %s\n" "$id" "${name:0:32}" "$target" "$enf" "$src"
       done
@@ -92,18 +130,18 @@ _ghruleset_show() {
    _gh_ruleset_resolve_id "$ref" || return 1
    local result
    result=$(_gh_ruleset_api GET "$_GH_RS_PATH/$_GH_RS_ID" "" "get ruleset $ref") || return 1
-   if [[ $_GH_F_JSON -eq 1 ]]; then echo "$result"; return 0; fi
-   _gh_title "📏 $_GH_RS_LABEL / $(echo "$result" | jq -r .name)"
-   _gh_kv "ID"          "$(echo "$result" | jq -r .id)" 12
-   _gh_kv "Target"      "$(echo "$result" | jq -r '.target // "-"')" 12
-   _gh_kv "Enforcement" "$(echo "$result" | jq -r .enforcement)" 12
-   _gh_kv "Bypass"      "$(echo "$result" | jq -r '(.bypass_actors // []) | length') actor(s)" 12
+   if [[ $_GH_F_JSON -eq 1 ]]; then printf '%s\n' "$result"; return 0; fi
+   _gh_title "📏 $_GH_RS_LABEL / $(printf '%s\n' "$result" | jq -r .name)"
+   _gh_kv "ID"          "$(printf '%s\n' "$result" | jq -r .id)" 12
+   _gh_kv "Target"      "$(printf '%s\n' "$result" | jq -r '.target // "-"')" 12
+   _gh_kv "Enforcement" "$(printf '%s\n' "$result" | jq -r .enforcement)" 12
+   _gh_kv "Bypass"      "$(printf '%s\n' "$result" | jq -r '(.bypass_actors // []) | length') actor(s)" 12
    echo ""
    echo "  Rules:"
-   echo "$result" | jq -r '(.rules // [])[] | "    • \(.type)\(if .parameters then "  " + (.parameters | tostring | .[0:70]) else "" end)"'
+   printf '%s\n' "$result" | jq -r '(.rules // [])[] | "    • \(.type)\(if .parameters then "  " + (.parameters | tostring | .[0:70]) else "" end)"'
    echo ""
    echo "  Conditions:"
-   echo "$result" | jq -r '(.conditions // {}) | to_entries[] | "    \(.key): \(.value | tostring | .[0:80])"'
+   printf '%s\n' "$result" | jq -r '(.conditions // {}) | if type == "object" then to_entries[] | "    \(.key): \(.value | tostring | .[0:80])" else "    \(tostring | .[0:80])" end'
 }
 
 ## JSON to stdout, ready for `ghruleset apply`. Redirect it to a file.
@@ -112,7 +150,9 @@ _ghruleset_export() {
    [[ -z "$target" || -z "$ref" ]] && { echo "Usage: ghruleset export <target> <name|id>  > file.json"; return 1; }
    _gh_ruleset_path "$target" || return 1
    _gh_ruleset_resolve_id "$ref" || return 1
-   _gh_ruleset_api GET "$_GH_RS_PATH/$_GH_RS_ID" "" "get ruleset $ref" | _gh_ruleset_clean
+   local result
+   result=$(_gh_ruleset_api GET "$_GH_RS_PATH/$_GH_RS_ID" "" "get ruleset $ref") || return 1
+   printf '%s\n' "$result" | _gh_ruleset_clean
 }
 
 ## Upsert by name: the ruleset's .name in the file decides create vs update.
@@ -122,14 +162,20 @@ _ghruleset_apply() {
    [[ -z "$target" || -z "$file" ]] && { echo "Usage: ghruleset apply <target> <file.json> [--dry-run]"; return 1; }
    [[ -r "$file" ]] || { echo "✗ Cannot read $file"; return 1; }
    local payload name
+   jq -e 'type == "object"' "$file" >/dev/null 2>&1 || { echo "✗ $file is not a JSON object"; return 1; }
    payload=$(_gh_ruleset_clean < "$file") || { echo "✗ $file is not valid JSON"; return 1; }
-   name=$(echo "$payload" | jq -r '.name // empty')
+   name=$(printf '%s\n' "$payload" | jq -r '.name // empty')
    [[ -z "$name" ]] && { echo "✗ $file has no .name; a ruleset needs one"; return 1; }
    _gh_ruleset_path "$target" || return 1
 
-   local listing existing_id
-   listing=$(_gh_ruleset_api GET "$_GH_RS_PATH?per_page=100" "" "list rulesets for $_GH_RS_LABEL") || return 1
-   existing_id=$(echo "$listing" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -1)
+   local listing existing_id n
+   listing=$(_gh_ruleset_list_all) || return 1
+   existing_id=$(printf '%s\n' "$listing" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id')
+   n=$(printf '%s' "$existing_id" | grep -c '' 2>/dev/null)
+   if [[ "$n" -gt 1 ]]; then
+      echo "✗ '$name' already matches $n rulesets on $_GH_RS_LABEL; delete the extras by id first"
+      return 1
+   fi
 
    local verb method api_path
    if [[ -n "$existing_id" ]]; then
@@ -139,7 +185,7 @@ _ghruleset_apply() {
    fi
    if [[ $_GH_F_DRY -eq 1 ]]; then
       echo "🔍 DRY RUN: $verb '$name' on $_GH_RS_LABEL ($method $api_path)"
-      echo "$payload" | jq '{name, target, enforcement, rules: (.rules | length), conditions}'
+      printf '%s\n' "$payload" | jq '{name, target, enforcement, rules: ((.rules // []) | length), conditions}'
       return 0
    fi
    [[ "$_GH_SCOPE" == "org" ]] && { _gh_require_admin || return 1; }
@@ -175,11 +221,13 @@ _ghruleset_enforce() {
    esac
    _gh_ruleset_path "$target" || return 1
    _gh_ruleset_resolve_id "$ref" || return 1
+   ## -- GitHub's PUT wants the whole object, so this is a read-modify-write.
+   ## -- Re-read right before the PUT keeps the window as small as it can be.
    local current payload
    current=$(_gh_ruleset_api GET "$_GH_RS_PATH/$_GH_RS_ID" "" "get ruleset $ref") || return 1
-   payload=$(echo "$current" | _gh_ruleset_clean | jq --arg e "$level" '.enforcement = $e')
+   payload=$(printf '%s\n' "$current" | _gh_ruleset_clean | jq --arg e "$level" '.enforcement = $e')
    local was
-   was=$(echo "$current" | jq -r .enforcement)
+   was=$(printf '%s\n' "$current" | jq -r .enforcement)
    if [[ $_GH_F_DRY -eq 1 ]]; then
       echo "🔍 DRY RUN: '$ref' on $_GH_RS_LABEL: $was → $level"
       return 0
@@ -197,7 +245,13 @@ _ghruleset_reconcile() {
    case "$mode" in plan|apply) ;; *) echo "Usage: ghruleset reconcile plan|apply [--repo NAME]"; return 1 ;; esac
    local script
    script=$(_gh_ghe_script governance/reconcilers/reconcile-rulesets.sh) || return 1
-   [[ "$mode" == "apply" ]] && { _gh_require_admin || return 1; _gh_audit_log "ghruleset reconcile" "apply ${*:2}"; }
+   if [[ "$mode" == "apply" ]]; then
+      _gh_require_admin || return 1
+      bash "$script" "$@"
+      local rc=$?
+      _gh_audit_log "ghruleset reconcile" "apply ${*:2}" "$([[ $rc -eq 0 ]] && echo success || echo "failed rc=$rc")"
+      return $rc
+   fi
    bash "$script" "$@"
 }
 
@@ -228,7 +282,8 @@ ghruleset() {
          echo "  enforce <target> <name|id> active|evaluate|disabled [--dry-run]"
          echo "  reconcile plan|apply [--repo NAME]              Run the GHE 4-layer reconciler"
          echo ""
-         echo "Target: org-name = org scope (admin token), owner/repo = repo, omit = current repo"
+         echo "Target: org-name = org scope (admin token), owner/repo = repo, omit = current git repo"
+         echo "        (outside a git repo, omit means the active profile's org)"
          echo ""
          echo "Examples:"
          echo "  ghruleset list alvaria-bu"

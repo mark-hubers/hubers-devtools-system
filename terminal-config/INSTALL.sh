@@ -24,6 +24,8 @@ echo ""
 # Detect framework location (where this script is running from)
 SCRIPT_DIR="${0:a:h}"
 FRAMEWORK_DIR="$(dirname "$SCRIPT_DIR")"
+# -- Every copy below is relative to terminal-config/; run from anywhere.
+cd "$SCRIPT_DIR" || { echo "❌ cannot cd to $SCRIPT_DIR"; exit 1; }
 
 # Verify we're in the right place
 if [[ ! -f "$FRAMEWORK_DIR/bin/devsetup" ]]; then
@@ -39,6 +41,8 @@ if [ -f ~/.zshrc ]; then
   backup_file=~/.zshrc.backup.$(date +%Y%m%d-%H%M%S)
   echo "📦 Backing up ~/.zshrc to $backup_file"
   cp ~/.zshrc "$backup_file"
+  # -- Keep the five newest backups; every run makes one and they were piling up
+  ls -t ~/.zshrc.backup.* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f "$old"; done
 fi
 
 # Remove old starship config that might conflict
@@ -62,8 +66,13 @@ PRESERVE_MARKER="# PRESERVE BELOW"
 PRESERVED_CONTENT=""
 if [[ -f ~/.zshrc ]] && grep -q "$PRESERVE_MARKER" ~/.zshrc; then
     echo "📋 Preserving appended content from old .zshrc..."
-    # Get everything after the PRESERVE BELOW section (skip marker, divider, and comment)
-    PRESERVED_CONTENT=$(awk "/$PRESERVE_MARKER/{found=1; skip=2; next} found && skip>0{skip--; next} found{print}" ~/.zshrc)
+    # Get everything after the PRESERVE BELOW section. The marker is followed
+    # by a divider line and one explanatory comment; skip those two only if
+    # they really are that shape, so a changed template never eats user lines.
+    PRESERVED_CONTENT=$(awk -v marker="$PRESERVE_MARKER" '
+        index($0, marker) { found=1; skip=2; next }
+        found && skip>0 { if ($0 ~ /^# (=+|Tools like )/) { skip--; next } else { skip=0 } }
+        found { print }' ~/.zshrc)
     if [[ -n "$PRESERVED_CONTENT" ]]; then
         echo "   Found content to preserve (iTerm2, nvm, etc.)"
     fi
@@ -176,6 +185,22 @@ echo "   Documentation installed to: ~/.zsh/docs/"
 if [ -f home/.zsh/starship.toml ]; then
   cp home/.zsh/starship.toml ~/.zsh/
 fi
+
+# -- Install manifest: which commit was installed and a hash of every managed
+# -- file as it landed. `devsetup verify` compares it against ~/.zsh so an
+# -- edit-in-place, or Unison pushing an older copy from the other Mac, shows
+# -- up instead of staying invisible. Machine-local: Unison ignores it.
+echo "📝 Writing install manifest..."
+MANIFEST=~/.zsh/.devtools-manifest
+{
+  echo "# devtools install manifest. Check with: devsetup verify"
+  echo "commit $(git -C "$FRAMEWORK_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  echo "installed $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ( cd ~/.zsh && for f in *.zsh aliases.d/_devtools_*.zsh functions.d/_devtools_*.zsh path.d/_devtools_*.zsh extensions.d/_devtools_*.zsh github-toolkit.d/*.zsh previews/*.zsh; do
+      [[ -f "$f" ]] && shasum -a 256 "$f"
+    done )
+} > "$MANIFEST"
+echo "   $(grep -c '^[0-9a-f]\{64\}' "$MANIFEST") managed files recorded in $MANIFEST"
 
 # ============================================================================
 # Create personal customizations file if it doesn't exist

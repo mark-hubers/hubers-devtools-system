@@ -87,18 +87,47 @@ test_github_properties_rulesets() {
         fail_test "ghprop bulk-set body/arg handling failed"
     fi
 
-    ## --- ghprop: repo-set splits comma values into an array (multi_select) ---
+    ## --- ghprop: repo-set never guesses arrays; --multi splits; org target refused ---
     if zsh -c "$prelude
         out=\$(ghprop repo-set alvaria-bu/x tags a,b --dry-run | sed 1d)
-        [[ \"\$(echo \"\$out\" | jq -r '.properties[0].value | type')\" == 'array' ]] || exit 1
-        out=\$(ghprop repo-set alvaria-bu/x team scrm --dry-run | sed 1d)
         [[ \"\$(echo \"\$out\" | jq -r '.properties[0].value | type')\" == 'string' ]] || exit 1
+        out=\$(ghprop repo-set alvaria-bu/x tags a,b --multi --dry-run | sed 1d)
+        [[ \"\$(echo \"\$out\" | jq -r '.properties[0].value | type')\" == 'array' ]] || exit 1
+        out=\$(ghprop repo-set --dry-run alvaria-bu/x team scrm | sed 1d)
+        [[ \"\$(echo \"\$out\" | jq -r '.properties[0].value')\" == 'scrm' ]] || exit 1
         ghprop repo-set alvaria-bu team scrm --dry-run > /dev/null 2>&1 && exit 1
         exit 0
     " > /dev/null 2>&1; then
-        pass_test "ghprop repo-set: comma value → array, plain → string, org target refused"
+        pass_test "ghprop repo-set: comma stays a string, --multi splits, flags anywhere, org target refused"
     else
         fail_test "ghprop repo-set value shaping failed"
+    fi
+
+    ## --- ghprop: a --dry-run in the VALUE slot must not write (was a real PATCH of '--dry-run') ---
+    if zsh -c "$prelude
+        err=\$( { ghprop repo-set alvaria-bu/x tier --dry-run; } 2>&1 >/dev/null )
+        echo \"\$err\" | grep -q 'AUDIT-WRITE' && exit 1
+        ghprop repo-set alvaria-bu/x tier --dry-run > /dev/null 2>&1 && exit 1
+        exit 0
+    " > /dev/null 2>&1; then
+        pass_test "ghprop repo-set with a missing value and --dry-run refuses instead of writing"
+    else
+        fail_test "ghprop repo-set wrote the literal --dry-run as a value"
+    fi
+
+    ## --- empty target: git remote beats the profile org; profile org only outside a repo ---
+    if zsh -c "$prelude
+        cd \"$DEVTOOLS_DIR\"
+        GH_PROFILE_ORG=someorg _gh_parse_target '' 2>/dev/null || exit 1
+        [[ \"\$_GH_SCOPE\" == repo && \"\$_GH_TARGET_LABEL\" == */hubers-devtools-system ]] || exit 1
+        cd /tmp
+        GH_PROFILE_ORG=someorg _gh_parse_target '' 2>/dev/null || exit 1
+        [[ \"\$_GH_SCOPE\" == org && \"\$_GH_TARGET_LABEL\" == someorg ]] || exit 1
+        exit 0
+    " > /dev/null 2>&1; then
+        pass_test "empty target means the current git repo; the profile org is only the fallback outside a repo"
+    else
+        fail_test "empty-target resolution still prefers the profile org inside a repo"
     fi
 
     ## --- ghruleset: path resolution for org vs repo ---
@@ -113,17 +142,24 @@ test_github_properties_rulesets() {
         fail_test "ghruleset target resolution failed"
     fi
 
-    ## --- ghruleset: name → id, numeric passthrough, unknown name fails ---
+    ## --- ghruleset: name → id, numeric passthrough, unknown name fails, duplicate name refused ---
     if zsh -c "$prelude
+        _gh_ruleset_path alvaria-bu/x
+        [[ \"\$_GH_RS_LIST_QS\" == *includes_parents=false* ]] || exit 1
+        _gh_ruleset_path alvaria-bu
+        [[ \"\$_GH_RS_LIST_QS\" != *includes_parents* ]] || exit 1
         _gh_ruleset_path alvaria-bu/x
         _gh_ruleset_resolve_id scrm-baseline || exit 1; [[ \"\$_GH_RS_ID\" == '42' ]] || exit 1
         _gh_ruleset_resolve_id 7 || exit 1;             [[ \"\$_GH_RS_ID\" == '7' ]]  || exit 1
         _gh_ruleset_resolve_id nope > /dev/null 2>&1 && exit 1
+        ## two rulesets with the same name: refuse rather than head -1
+        gh() { case \"\$*\" in *'rulesets?per_page'*) echo '[{\"id\":1,\"name\":\"dup\"},{\"id\":2,\"name\":\"dup\"}]' ;; *) echo '[]' ;; esac; }
+        _gh_ruleset_resolve_id dup > /dev/null 2>&1 && exit 1
         exit 0
     " > /dev/null 2>&1; then
-        pass_test "ghruleset resolves name→id, passes ids through, fails on unknown name"
+        pass_test "ghruleset: repo listings exclude inherited rulesets, name→id, ids pass through, duplicate names refused"
     else
-        fail_test "ghruleset id resolution failed"
+        fail_test "ghruleset id resolution or parent-exclusion failed"
     fi
 
     ## --- ghruleset: export strips server-side fields; apply sees existing → UPDATE ---
@@ -132,6 +168,11 @@ test_github_properties_rulesets() {
         for k in id node_id created_at updated_at _links source source_type; do
             echo \"\$out\" | jq -e \"has(\\\"\$k\\\") | not\" > /dev/null || exit 1
         done
+        ## allow-list: only these keys can ever reach a PUT
+        [[ \"\$(echo \"\$out\" | jq -r 'keys | join(\",\")')\" == 'conditions,enforcement,name,rules,target' ]] || exit 1
+        ## a backslash in a rule pattern must survive the clean step (printf path, not echo)
+        fx='{\"id\":1,\"name\":\"n\",\"rules\":[{\"type\":\"p\",\"parameters\":{\"pattern\":\"^JIRA-\\\\d+\"}}]}'
+        printf '%s\n' \"\$fx\" | _gh_ruleset_clean | jq -e '.rules[0].parameters.pattern == \"^JIRA-\\\\d+\"' > /dev/null || exit 1
         [[ \"\$(echo \"\$out\" | jq -r .name)\" == 'scrm-baseline' ]] || exit 1
         f=\$(mktemp); echo \"\$out\" > \"\$f\"
         ghruleset apply alvaria-bu/x \"\$f\" --dry-run | grep -q 'UPDATE .*PUT /repos/alvaria-bu/x/rulesets/42' || exit 1

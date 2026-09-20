@@ -323,7 +323,11 @@ test_github_identity() {
     fi
 
     ## --- Option C: per-shell git push routing toggle ---
+    ## Hermetic: a GIT_CONFIG_COUNT inherited from the caller's environment
+    ## makes `ghid push on` refuse (by design), which is not what this case
+    ## tests. Clear it first; the foreign-owner refusal has its own case below.
     if zsh -c "
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1 GH_ID_GIT_CONFIG_OWNED GH_ID_PUSH_ROUTE
         source \"$source_toolkit_file\"
         export GH_ID_HOME=\"\$(mktemp -d)/ids\"
         gh() { return 0; }

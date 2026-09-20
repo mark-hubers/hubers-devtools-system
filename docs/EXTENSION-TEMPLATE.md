@@ -221,8 +221,8 @@ fi
 - [ ] Create `extensions/PROJECT-NAME.zsh`
 - [ ] Use unique prefix for ALL aliases (`foo-`, `bar-`, etc.)
 - [ ] Add `_projectname_favorites()` function for favorites display
-- [ ] Create `scripts/install.sh` that detects devtools
-- [ ] Test with devtools: `bash scripts/install.sh && source ~/.zshrc && fav`
+- [ ] Create a root `setup.sh` (zsh, accepts `--yes`) and a `.devtools-plugin` marker at the repo root; that pair is what `hubers-devtools-system/setup.sh` discovers and runs. Copy both from `hubers-devtools-work-tunnel`
+- [ ] Test with devtools: `./setup.sh --yes && source ~/.zshrc && fav`
 - [ ] Test without devtools (rename ~/.zshrc temporarily)
 - [ ] Verify commands work: `foo-help`
 - [ ] Verify favorites show: `fav`
@@ -235,10 +235,10 @@ fi
 # Create new project structure
 mkdir -p my-project/{extensions,scripts,docs}
 
-# Copy and customize the template files above
-# Then:
+# Copy and customize the template files above. The installer is zsh, so run
+# it as zsh (or via the master: cd ~/my-tools/hubers-devtools-system && ./setup.sh --yes)
 cd my-project
-bash scripts/install.sh
+./setup.sh --yes
 source ~/.zshrc
 my-help
 ```

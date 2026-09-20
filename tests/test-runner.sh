@@ -47,6 +47,7 @@ run_all_tests() {
     test_github_toolkit
     test_github_identity
     test_github_properties_rulesets
+    test_bookmarks
     test_github_toolkit_integration
 
     # Print summary and exit with appropriate code
@@ -99,6 +100,9 @@ run_single_test() {
         properties|rulesets|ghprop|ghruleset)
             test_github_properties_rulesets
             ;;
+        bookmarks|bm)
+            test_bookmarks
+            ;;
         github-live|gh-live|github-integration)
             test_github_toolkit_integration
             ;;
@@ -115,6 +119,7 @@ run_single_test() {
             echo "  asdf        - asdf version manager"
             echo "  functions   - Modular functions (.d directories)"
             echo "  properties  - ghprop / ghruleset / ghaudit fronting (offline)"
+            echo "  bookmarks   - bm save/jump/tag/scope/remote/migration (offline, temp file)"
             echo "  github      - GitHub CLI toolkit"
             echo "  github-live - GitHub toolkit live integration checks (opt-in)"
             echo ""

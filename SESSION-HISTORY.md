@@ -23,8 +23,18 @@
 - Stream Deck: `buttons/two-mac.md` added to the streamdeck repo (rclaude, 2mac, viahome, tls). The buttons themselves are created in the Stream Deck app by hand, as with work-tunnel.md.
 - Shared shell history (atuin) NOT built: Homebrew's atuin 18.17 ships without the `server` subcommand; a separate `atuin-server` binary would be needed on the Studio.
 
+- **Review round (Rondo: Gemini/OpenAI/Grok; Cursor on Opus; Copilot on gpt-5.6-sol) and the 32 verified fixes, same day:**
+  - bookmarks.zsh: remote host validated (`[A-Za-z0-9][A-Za-z0-9._-]*`, refused at save AND jump), remote path `'\''`-quoted, `ssh --`; every field validated for `|`/newline/tab in save, tag, scope, rename; awk reads user data via ENVIRON (`-v` ate backslashes); locked (`zsystem flock`, lock file pre-created) same-dir temp + mode 644 rewrites; scope honoured on exact and fuzzy jumps; fuzzy is literal, name-field only; tags normalized on save; re-save keeps scope; `bmedit` word-splits EDITOR; compdef guarded. New `tests/tests.d/13-bookmarks.sh` (9 cases, temp file, stubbed ssh).
+  - 10-properties / 11-rulesets: printf never echo for JSON; stderr kept out of the JSON; `repo-set` uses `_gh_flags_parse` (a `--dry-run` in the value slot used to PATCH the literal string); `--multi` replaces comma-guessing; `--payload` shape-checked; rulesets paginate with `--paginate --slurp`, repo listings use `includes_parents=false`, duplicate names refused, allow-list clean, export propagates API status, reconcile audit records the result.
+  - 02-infra `_gh_parse_target`: empty target = git remote first, profile org only outside a repo (Mark's default shell carries `org=alvaria-bu`, so `ghruleset list` with no target silently meant the org).
+  - 01-core: Keychain secret via stdin, not argv; `.zshrc` loader is a lazy `gh` wrapper, no Keychain read at shell start. 04-accounts: `ghlist`/`_gh_current_account` parse any host (GHES).
+  - setup.sh: bash-only `${!arr[@]}` crash at the end removed; `--yes` skips sudo/chsh/Homebrew-without-cached-sudo into manual actions (`NONINTERACTIVE=1` passed to the bootstrap); plugin scan prefers `~/my-tools`; `.devtools-plugin` NAME/VERSION/PLATFORMS/SETUP_SCRIPT honoured; `--help` stops at a sentinel. INSTALL.sh: `cd "$SCRIPT_DIR"` guard, keeps 5 backups, PRESERVE extractor checks the block shape, writes `~/.zsh/.devtools-manifest`. `devsetup verify` compares against it. devsetup: failed installs return 1, `add`/`search`/`list` no-arg usage under `set -u`, unknown command exit 2, `check` exit 1 with required missing, `outdated` read-only, `ensure_yq` installs only from install commands, interactive `install-all` dispatch fixed, `exit $?`.
+  - Test 11 push-routing case made hermetic (clears inherited `GIT_CONFIG_*`). READMEs: stale counts replaced with measured ones. EXTENSION-TEMPLATE points at root `setup.sh` + marker. `~/.unison/zsh.prf` ignores `bookmark_stack.txt`, lock/temp files, `*.bak-*`, `*.v1-*`, `.devtools-manifest`.
+  - Suite: 148 pass (was 136). Design change NOT made: splitting bookmarks per machine (an entry scoped to the other Mac lives in a file that machine never sees). Kept one shared file; scope is enforced on every read path instead.
+
 ### Still Open
 - Live `~/.zshrc` PRESERVE section still exports an Anthropic API key in plaintext (outside this repo; Mark's call).
+- `ghruleset enforce` is still a read-modify-write PUT (the API has no partial update); window is one GET→PUT.
 - `ghorgaudit` search paths are empty; the PowerShell module is at `clauda-workspaces/ghe/code/powershell/SCRM.GitHubOrg/`.
 - `op:` token source declared, not implemented.
 - Two divergent `how` scripts (`~/bin/how` vs `hubers-devtools-mesh/bin/how`).

@@ -19,15 +19,19 @@ _gh_keychain_store() {
    local item="$1" secret="$2"
    [[ -n "$item" && -n "$secret" ]] || { echo "✗ _gh_keychain_store needs <item> <secret>"; return 1; }
    command -v security &>/dev/null || { echo "✗ 'security' not found (macOS Keychain only)"; return 1; }
-   if ! security add-generic-password -a "$item" -s "gh-toolkit" -w "$secret" -U 2>/dev/null; then
-      echo "✗ Keychain write failed for item '$item'"
+   ## -- The secret goes in on stdin, never on the command line: -w with no
+   ## -- value makes `security` read it from stdin, so it is not visible in ps.
+   local err
+   if ! err=$(printf '%s\n' "$secret" | security add-generic-password -a "$item" -s "gh-toolkit" -U -w 2>&1); then
+      echo "✗ Keychain write failed for item '$item': ${err:-no details}"
       return 1
    fi
    return 0
 }
 
-## Append a one-line Keychain lookup for GITHUB_TOKEN to ~/.zshrc, once.
-## The token itself is never written to disk by this path.
+## Append a lazy GITHUB_TOKEN loader to ~/.zshrc, once. Nothing touches the
+## Keychain at shell start; the first `gh` call in a shell resolves the token
+## and caches it in that shell. The token itself is never written to disk.
 _gh_keychain_zshrc_loader() {
    local item="$1" rc="${2:-$HOME/.zshrc}"
    local marker="# GitHub token from Keychain (gh-toolkit/$item)"
@@ -37,7 +41,13 @@ _gh_keychain_zshrc_loader() {
    {
       echo ""
       echo "$marker"
-      echo "export GITHUB_TOKEN=\"\$(security find-generic-password -a '$item' -s 'gh-toolkit' -w 2>/dev/null)\""
+      echo "gh() {"
+      echo "   if [[ -z \"\${GITHUB_TOKEN:-}\" ]]; then"
+      echo "      export GITHUB_TOKEN=\"\$(security find-generic-password -a '$item' -s 'gh-toolkit' -w 2>/dev/null)\""
+      echo "   fi"
+      echo "   unfunction gh 2>/dev/null"
+      echo "   command gh \"\$@\""
+      echo "}"
    } >> "$rc"
 }
 

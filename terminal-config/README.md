@@ -23,9 +23,9 @@
 
 ### Core Features:
 - **Powerlevel10k Prompt** - Fast, beautiful, transient prompt working perfectly
-- **70+ Functions** - Network tools, AWS SSO, GitHub CLI
+- **300+ Functions** - Network tools, AWS SSO, GitHub CLI, bookmarks
 - **11 Preview Files** - Enhanced fzf-tab completions
-- **530+ Aliases** - Productivity shortcuts
+- **160+ Aliases** - Productivity shortcuts (counted in the repo source, 2026-09-19)
 - **Complete Documentation** - Setup guides for everything
 
 ### Toolkits (70+ Commands Total):
@@ -152,8 +152,8 @@ zhelp        # Terminal features overview
 - ✅ **GitHub Enterprise** - Token support for work SSO
 - ✅ **PowerShell Audit Script** - Integration ready
 - ✅ **11 Preview Files** - Enhanced tab completions
-- ✅ **530+ Aliases** - Productivity shortcuts
-- ✅ **Fast Startup** - Instant prompt feature
+- ✅ **160+ Aliases** - Productivity shortcuts
+- ✅ **Fast Startup** - Instant prompt; measured 0.35 s interactive startup on the Mac Studio (2026-09-19)
 - ✅ **Beautiful Prompts** - via p10k configure wizard
 - ✅ **Cross-Platform** - macOS, Linux, WSL2
 
@@ -187,10 +187,10 @@ source ~/.zshrc
 ## 📊 Package Stats
 
 ```
-Size: ~55KB (compressed)
+Size: ~195 KiB (tar.gz of terminal-config, measured 2026-09-19)
 Files: 25+ configuration/doc files
-Functions: 70+ commands
-Aliases: 530+
+Functions: 300+ commands
+Aliases: 160+
 Preview Files: 11
 Documentation: 4 complete guides
 Prompt Options: 2 (P10k default, Starship alternative)

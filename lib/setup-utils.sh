@@ -269,9 +269,10 @@ load_plugin_info() {
     grep "^${field}=" "$plugin_file" 2>/dev/null | cut -d'=' -f2- | tr -d '"'
 }
 
-# Run a plugin's setup.sh
+# Run a plugin's setup.sh, passing any extra arguments through (e.g. --yes)
 run_plugin_setup() {
     local plugin_dir="$1"
+    shift
     local setup_script="${plugin_dir}/setup.sh"
 
     if [[ ! -x "$setup_script" ]]; then
@@ -283,7 +284,7 @@ run_plugin_setup() {
         fi
     fi
 
-    (cd "$plugin_dir" && ./setup.sh)
+    (cd "$plugin_dir" && ./setup.sh "$@")
 }
 
 # ============================================================================

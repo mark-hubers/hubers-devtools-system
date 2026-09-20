@@ -22,8 +22,10 @@ ghlist() {
   fi
 
   # Extract account info using awk for reliable parsing
+  ## -- "Logged in to <host> account <login> (...)": any host, so GitHub
+  ## -- Enterprise accounts show up too (reviewed 2026-09-19).
   echo "$status_output" | awk '
-    /Logged in to github.com account/ {
+    /Logged in to [^ ]+ account/ {
       if (account != "") {
         print account "|" active "|" scopes
       }
@@ -499,7 +501,7 @@ _gh_default_org() {
 _gh_current_account() {
   # Find the account where "Active account: true" appears after "Logged in"
   gh auth status 2>&1 | awk '
-    /Logged in to github.com account/ { acct = $7; gsub(/\(.*/, "", acct) }
+    /Logged in to [^ ]+ account/ { acct = $7; gsub(/\(.*/, "", acct) }
     /Active account: true/ { print acct; exit }
   '
 }
