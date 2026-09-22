@@ -48,6 +48,7 @@ run_all_tests() {
     test_github_identity
     test_github_properties_rulesets
     test_bookmarks
+    test_aws_identity
     test_github_toolkit_integration
 
     # Print summary and exit with appropriate code
@@ -102,6 +103,9 @@ run_single_test() {
             ;;
         bookmarks|bm)
             test_bookmarks
+            ;;
+        aws-identity|awsid)
+            test_aws_identity
             ;;
         github-live|gh-live|github-integration)
             test_github_toolkit_integration

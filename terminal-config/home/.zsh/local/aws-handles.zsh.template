@@ -1,0 +1,24 @@
+#!/bin/zsh
+## -- aws-handles.zsh — your AWS handles for `awsid`. PRIVATE: real account
+## -- numbers and profile names live here, so this file is never in a repo and
+## -- the installer never overwrites it. Mechanism: ~/.zsh/aws-identity.zsh.
+## --
+## --   awsid_sso_session NAME               the [sso-session] in ~/.aws/config, if any
+## --   awsid_handle  NAME  ro|rw  PROFILE  ACCOUNT  LABEL...
+## --   awsid_account ACCOUNT  LABEL...      banner name for an account with no handle
+## --   awsid_note    TEXT                   printed under `awsid list`
+## --
+## -- Read-only is the DEFAULT for every account; write needs `rw`.
+## -- A handle is only bound when sts confirms the account AND the role: an
+## -- `ro` row whose profile lands on a write role is refused, not trusted.
+## -- Verify the table any time with:  awsid check   (--strict for scripts)
+## -- See what the SSO login grants and what is missing:  awsid sso
+## --
+## -- One team, two roles assumed from one hub user (the pattern this was built for):
+##
+## awsid_handle team ro team-ro 123456789012 team-account
+## awsid_handle team rw team-rw 123456789012 team-account
+##
+## -- Read-only profiles for `awsid <name>` are the ones named *readonly*,
+## -- *viewonly* or ending in -ro / _ro. Profiles themselves are set with
+## -- `aws configure set ... --profile NAME`, never here.

@@ -10,9 +10,13 @@ _aws_sso_profiles() {
     return
   fi
   
-  # Extract profile names that have sso_start_url (these are SSO profiles)
-  awk '/\[profile / {profile=$2; gsub(/\]/, "", profile)} 
-       /sso_start_url/ && profile {print profile; profile=""}' ~/.aws/config
+  # -- SSO profiles are the ones with sso_start_url (legacy form) OR
+  # -- sso_session (the modern [sso-session] form). The old awk only saw the
+  # -- legacy form, so awslogin/awsstatus missed every modern profile
+  # -- (Copilot review 2026-09-21). Only profile NAMES leave this function.
+  awk '/^\[profile / {profile=$2; gsub(/\]/, "", profile)}
+       /^\[sso-session / {profile=""}
+       /^[[:space:]]*sso_(start_url|session)[[:space:]]*=/ && profile {print profile; profile=""}' ~/.aws/config
 }
 
 # Interactive AWS SSO login with fzf profile selection
@@ -63,6 +67,7 @@ awslogin() {
   else
     echo ""
     echo "❌ Login failed"
+    return 1
   fi
 }
 
@@ -154,9 +159,16 @@ awsuse() {
     # Direct profile name provided
     export AWS_PROFILE="$1"
     echo "✅ AWS_PROFILE set to: $1"
+    # -- awsuse binds ANY profile with no read/write notion. Say when the
+    # -- named door (awsid) exists for this one, so it stays the obvious door.
+    if (( $+functions[_awsid_handle_for_profile] )) && ! _awsid_profile_known "$1" 2>/dev/null; then
+      echo "⚠  '$1' is not an awsid handle: no read/write label, no account check. 'awsid list' shows the named ones."
+    fi
     echo ""
     echo "💡 Current identity:"
-    aws sts get-caller-identity 2>/dev/null || echo "   (Session may be expired - run 'awslogin')"
+    # -- a profile that does not authenticate is still bound (that is what awsuse
+    # -- does), but the CALLER must be able to tell: non-zero, not a cheerful 0
+    aws sts get-caller-identity 2>/dev/null || { echo "   (Session may be expired - run 'awslogin')"; return 1; }
   else
     # Interactive selection with fzf
     local profiles=($(_aws_sso_profiles))
@@ -175,9 +187,12 @@ awsuse() {
       export AWS_PROFILE="$selected"
       echo ""
       echo "✅ AWS_PROFILE set to: $selected"
+      if (( $+functions[_awsid_handle_for_profile] )) && ! _awsid_profile_known "$selected" 2>/dev/null; then
+        echo "⚠  '$selected' is not an awsid handle: no read/write label, no account check. 'awsid list' shows the named ones."
+      fi
       echo ""
       echo "💡 Current identity:"
-      aws sts get-caller-identity 2>/dev/null || echo "   (Session may be expired - run 'awslogin')"
+      aws sts get-caller-identity 2>/dev/null || { echo "   (Session may be expired - run 'awslogin')"; return 1; }
     fi
   fi
 }
@@ -297,6 +312,16 @@ PROFILE MANAGEMENT:
 SETUP & CONFIG:
   awssetup          - Setup new SSO profile (interactive)
   awsconfig         - Edit ~/.aws/config file
+
+NAMED HANDLES (aws-identity.zsh, read-only by default):
+  awsid             - What is active now, verified live
+  awsid <h>         - Bind handle <h> READ-ONLY
+  awsid <h> rw      - Bind handle <h> WRITE (warns first)
+  awsid list        - Every handle -> profile, account, access
+  awsid check       - Verify the table against config and live sts
+  awsid sso         - Accounts the SSO login grants; missing profiles/handles
+  awsid off         - Unset AWS_PROFILE
+  (handles live in ~/.zsh/local/aws-handles.zsh, never in git)
 
 HELP:
   awshelp           - Show this help

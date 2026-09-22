@@ -2,6 +2,58 @@
 
 ---
 
+## 2026-09-22 - awsid reads `-ro` role names; installer ships the private handles dir
+
+### What We Did
+- Mark's new roles are `scrm-aws-access-ro` / `-rw` in scrm-it and vox, assumed from the one hub user through profiles `scrm-ro`, `scrm-rw`, `vox-ro`, `vox-rw` (record: `~/hubers_ai_tasks/alvaria/aws/aws_access_roles/`). The first `awsid check` on the new handles FAILED both `ro` rows: `_awsid_role_is_ro` knew ReadOnly and ViewOnly, not a `-ro` suffix. Now a trailing `-ro` / `_ro` counts; `-rw`, `-role`, `-pro` do not. Five new assertions in `14-aws-identity.sh`, both shells.
+- `INSTALL.sh` now creates `~/.zsh/local/` and, only when no handles file exists, copies `home/.zsh/local/aws-handles.zsh.template` (comments and one commented example, no real numbers). Existing handles files are never touched; the manifest never lists them. "Next steps" item 6 says where the handles go. Two tests cover the template and the guard.
+- Installer rerun here with `--yes`: backup taken, live `aws-identity.zsh` matches the repo, handles file untouched, `awsid` sourced once, `devsetup verify` 51 unchanged / 0 changed / 0 missing.
+- Live: `awsid check --strict` -PASS- on all four scrm/vox rows; the two -WARNING- rows are aip and omni-dev SSO tokens expired (`aws sso login --sso-session alvaria`), which is why `--strict` still exits 1.
+- Suite 180 pass, 0 fail, 2 skipped (live GitHub tests, opt-in).
+- Doc: `AWS-TOOLKIT.md` says what counts as a read-only name.
+
+### Why
+The work Mac already runs this repo (January commit) but never had `awsid`, because `aws-identity.zsh` was untracked. After this commit, `git pull` + `./setup.sh` on that Mac installs the mechanism and leaves a handles template to fill; the four `aws configure set` profiles and the hub key stay per machine.
+
+## 2026-09-20 - awsid moves into the repo, bash-safe, split from the private handles
+
+### What We Did
+- `! awsid vox rw` in a Claude Code session died with `bad substitution` / `print: command not found` and then reported "no handle". Cause: `~/.zsh/aws-identity.zsh` (Aug 13, in no repo, sourced from `~/.zshrc_local` on the Studio only) was zsh-only, and Claude Code's `!` and tool shells run function bodies from a snapshot, sometimes under bash 3.2. A snapshot carries functions but not variables, so the old associative array of account names was empty there too (`unmapped-account`).
+- Split it. **Mechanism** `terminal-config/home/.zsh/aws-identity.zsh` is public and installed by `setup.sh`; sourced from `.zshrc` next to `aws-sso-toolkit.zsh`. **Handles** with real account numbers live in `~/.zsh/local/aws-handles.zsh`, PRIVATE (this repo is public), registered with `awsid_handle NAME ro|rw PROFILE ACCOUNT LABEL`, `awsid_account`, `awsid_note`. Copied to the MacBook by hand once; Unison carries `~/.zsh` from here.
+- Portable on purpose: no `${(P)}`, `${!}`, `eval`, `print`, `typeset -A`, `${x:u}`. Table is a newline string, re-read from disk when empty (the snapshot case). Caliber rejected the eval version.
+- New `awsid check`: every handle's profile exists in config, live sts account matches, live role matches the ro/rw claim. Read-only calls. Live run: 5 -PASS-, 2 -WARNING- (SSO login expired), 0 -FAIL-.
+- `awsid list` is generated from the table, shows accounts with no handle yet, and the notes. `magpie` renamed `omni-dev` to match the gh-broker repo (one name per account). Three accounts recorded with no handle yet (numbers stay in the private file; this repo is public).
+- Tests `tests/tests.d/14-aws-identity.sh`: 17 cases, each under zsh AND bash 3.2, `aws` stubbed. Suite 166 pass. `awshelp` and `docs/TOOLKITS/AWS-TOOLKIT.md` updated; ACE `on-demand/local-tools.md` table and file paths updated.
+- `~/.zshrc_local` line that sourced the old file replaced with a note. Backup of the old file: `~/.zsh/aws-identity.zsh.bak-2026-09-20`.
+
+### 2026-09-21 follow-up: three features from what the survey taught
+- **`awsid sso [SESSION]`**: reads the SSO token from `~/.aws/sso/cache` inside python (never on a command line), calls the Identity Center portal API (`assignment/accounts`, `assignment/roles`), and lines every account up against config profiles and handles. Prints `aws configure set` lines for missing profiles and `awsid_handle` suggestions (`ro` when a ReadOnly set exists). `--from-json FILE` renders offline; that path is under test. Live run against the real portal: SSO token had expired by the time it was wired in; NOT yet verified live. `awsid_sso_session alvaria` added to the handles file.
+- **Prompt segment `prompt_awsid`** (p10k, green RO / red RW / yellow raw) and a **preexec `-WARNING-`** when `aws` runs with a non-handle `AWS_PROFILE`. zsh-only block, guarded; bash sources the file without it. Not enabled in `~/.p10k.zsh`; one line to enable, Mark's call.
+- **AWS guard hook** `aws-guard.py` (PreToolUse Bash): denies write-shaped `aws` operations, `ssm send-command`/`start-session`, `sts assume-role*`, and raw 12-digit profiles; read verbs pass on any profile; `s3 cp/sync` pass only as downloads. Built and tested in the session scratchpad (allow 28 / deny 25 matrix). `~/.claude/hooks/` is Caliber-protected, so it is not installed until Mark unlocks; registration goes next to `caliber-claudecode-guard.py` under PreToolUse Bash.
+- Tests 14-aws-identity.sh: 21 cases (zsh + bash). Docs: AWS-TOOLKIT.md, `awshelp`, ACE local-tools.md.
+
+### 2026-09-21 review round: Rondo (Gemini, GPT, Grok), Cursor (Opus), Copilot (GPT)
+Every finding was reproduced before it was acted on; the guard bypasses were run through the hook as inert strings. Closed:
+- **Bind verified nothing.** `awsid X` exported first and displayed after; wrong-account or wrong-mode profiles stayed bound. Now: sts with `--profile` first, live account must equal the table's, an `ro` handle on a role whose name is not read-only is refused, nothing bound on any failure, previous profile kept.
+- **Guard bypasses, all reproduced then closed:** single `&`, global option between service and operation, `/path/aws`, `\aws`, `'aws'`, `sudo`/`env` prefixes, `(...)`/`{...}` groups, `python -m awscli`/`boto3`, `s3 cp` with an option value read as the destination, `s3 cp` to an access-point ARN, `s3 sync --delete` on a download, `AWS_DEFAULT_PROFILE=`, `awsid X rw`, and every credential-returning read (`sso get-role-credentials`, `ecr get-login-password`, `eks get-token`, `secretsmanager get-secret-value`, `ssm ... --with-decryption`, `configure export-credentials`, `configure get aws_secret_access_key`, `s3 presign`). Malformed hook input now DENIES (was a crash = fail-open). Here-doc bodies are stripped so notes that mention a profile are not "calls". Not closable by text and documented as such: variable-built command names, digits split across quotes, aliases, base64-to-bash, SDKs. The wall is IAM, or an AI-scoped `AWS_CONFIG_FILE` (Cursor's idea 2, not built).
+- **Snapshot case was under-tested:** the handles-file path lived in a top-level variable a snapshot drops. Now recomputed inside a function; the test unsets every variable, not just the rows.
+- **Load strictness:** one bad row fails the whole load (was: partial table, rc 0); a group/world-writable handles file is refused (was: warning). `chmod 600` on both Macs.
+- **`awsid off`** clears `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` / `AWS_DEFAULT_PROFILE` too (static keys outrank the profile); a bind warns when they are set. **`awsid check --strict`** makes an unverifiable row a failure. **ViewOnly** counts as read-only everywhere (sso and check disagreed). Reserved words refused as handle names. STS stderr no longer parsed as an account. `awsid` with nothing bound checks the default chain live (it resolves to a static-key IAM user in scrm-it, write-capable: worth knowing).
+- **Old toolkit:** `_aws_sso_profiles` only saw legacy `sso_start_url` profiles, so `awslogin`/`awsstatus` missed every modern `sso_session` profile (0 -> 6 visible now). `awsuse`/`awslogin` returned 0 after failure; fixed, and `awsuse` warns when the profile is not an awsid handle.
+- **Accessibility:** `awsid list` and `awsid sso` reformatted to narrow blocks; `aws configure set` suggestions one per line.
+- **Leak:** real account numbers had landed in this public repo through the guard's test file and this tracker; replaced with fakes / removed.
+- Rejected with reason: zsh arrays and a separate `.py` (breaks the one-file, two-shell design); replacing the portal client with aws-sso-util (a dependency for 40 lines that are now paginated and encoded); "no timeout on urlopen" (false, `timeout=20`).
+- Suite: 29 cases in 14-aws-identity.sh (zsh + bash); guard matrix 47 allow / 63 deny. `awsid sso` verified live against the portal (10 accounts; it also found a PowerUser set on aip-infrastructure with no profile).
+
+### What's Next
+- [ ] Handles for the 8 unnamed SSO accounts: names from Mark, profiles via the printed `aws configure set` lines, then `awsid check`.
+- [ ] omni-event-bridge-prod: not in Mark's Identity Center access; an access request, not config.
+- [ ] Unlock `~/.claude/hooks/`, install `aws-guard.py` + its test, register in settings.json.
+- [ ] Verify `awsid sso` live after the next `aws sso login`.
+- [ ] Enable `prompt_awsid` in `~/.p10k.zsh` if Mark wants it in the prompt.
+
+---
+
 ## 2026-09-19 - cd wrapper, drift cleanup, GH toolkit Wave 4 by adoption
 
 ### What We Did

@@ -187,7 +187,7 @@ source ~/.zshrc
 ## 📊 Package Stats
 
 ```
-Size: ~195 KiB (tar.gz of terminal-config, measured 2026-09-19)
+Size: ~220 KiB (tar.gz of terminal-config, measured 2026-09-21: 225,280 bytes)
 Files: 25+ configuration/doc files
 Functions: 300+ commands
 Aliases: 160+

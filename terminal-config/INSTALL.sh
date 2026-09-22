@@ -218,6 +218,21 @@ else
 fi
 
 # ============================================================================
+# awsid handles: ~/.zsh/local/ is PRIVATE (real account numbers, profile names)
+# and never managed. Create the dir and a commented template once; never touch
+# an existing handles file. Idempotent: a second run changes nothing.
+# ============================================================================
+echo "🔑 Checking awsid handles file..."
+mkdir -p ~/.zsh/local
+if [ ! -f ~/.zsh/local/aws-handles.zsh ]; then
+  cp home/.zsh/local/aws-handles.zsh.template ~/.zsh/local/aws-handles.zsh
+  echo "   ✅ Created ~/.zsh/local/aws-handles.zsh (template, no handles yet)"
+  echo "   📝 Add one awsid_handle row per account, then: awsid check"
+else
+  echo "   ✅ ~/.zsh/local/aws-handles.zsh exists (never overwritten)"
+fi
+
+# ============================================================================
 # Update favorites with new sections (merge, don't overwrite)
 # ============================================================================
 echo "📋 Checking favorites for new sections..."
@@ -347,6 +362,10 @@ echo ""
 echo "  5. Add your personal customizations:"
 echo "     vim ~/.zshrc_local"
 echo "     (This file is NEVER overwritten by reinstalls)"
+echo ""
+echo "  6. Name your AWS accounts for awsid (read-only by default):"
+echo "     vim ~/.zsh/local/aws-handles.zsh   then   awsid check"
+echo "     (private, never overwritten; profiles live in ~/.aws/config)"
 echo ""
 echo "📚 Documentation: ~/.zsh/docs/"
 echo "🔧 Tool config:   $FRAMEWORK_DIR/config/tools.yaml"
