@@ -49,6 +49,7 @@ run_all_tests() {
     test_github_properties_rulesets
     test_bookmarks
     test_aws_identity
+    test_zshenv
     test_github_toolkit_integration
 
     # Print summary and exit with appropriate code
@@ -106,6 +107,9 @@ run_single_test() {
             ;;
         aws-identity|awsid)
             test_aws_identity
+            ;;
+        zshenv|env)
+            test_zshenv
             ;;
         github-live|gh-live|github-integration)
             test_github_toolkit_integration

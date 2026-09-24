@@ -139,6 +139,36 @@ fi
 
 cp home/.zshrc ~/
 
+# -- ~/.zshenv: add ONE marked block (awsid + ghid for non-interactive zsh).
+# -- The file often already holds Mark's own lines, so never replace it: swap
+# -- the block between the markers if present, else append it. Backup first.
+if [[ -f home/zshenv.block ]]; then
+  _zenv_begin='## >>> hubers-devtools identity'
+  _zenv_end='## <<< hubers-devtools identity <<<'
+  [[ -f ~/.zshenv ]] || : > ~/.zshenv
+  if grep -qF "$_zenv_begin" ~/.zshenv; then
+    _zenv_new=$(awk -v b="$_zenv_begin" -v e="$_zenv_end" -v blk=home/zshenv.block '
+      index($0, b) == 1 { while ((getline l < blk) > 0) print l; skip = 1; next }
+      skip && index($0, e) == 1 { skip = 0; next }
+      !skip { print }' ~/.zshenv)
+  else
+    _zenv_new="$(cat ~/.zshenv)"
+    [[ -n "$_zenv_new" ]] && _zenv_new+=$'\n'
+    _zenv_new+="$(cat home/zshenv.block)"
+  fi
+  if [[ "$_zenv_new" != "$(cat ~/.zshenv)" ]]; then
+    if [[ -s ~/.zshenv ]]; then
+      cp ~/.zshenv ~/.zshenv.backup.$(date +%Y%m%d-%H%M%S)
+      echo "   📦 Backed up existing ~/.zshenv"
+    fi
+    print -r -- "$_zenv_new" > ~/.zshenv
+    echo "   ✅ ~/.zshenv: devtools identity block installed (awsid, ghid)"
+  else
+    echo "   ✓ ~/.zshenv: devtools identity block already current"
+  fi
+  unset _zenv_begin _zenv_end _zenv_new
+fi
+
 # tmux config (persistent iTerm2 sessions - see _devtools_tmux-persist.zsh)
 if [ -f home/.tmux.conf ]; then
   if [ -f ~/.tmux.conf ] && ! cmp -s home/.tmux.conf ~/.tmux.conf; then

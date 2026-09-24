@@ -232,8 +232,9 @@ done
 [[ -f ~/.zsh/nexus-proxy.zsh ]] && source ~/.zsh/nexus-proxy.zsh
 [[ -f ~/.zsh/aws-sso-toolkit.zsh ]] && source ~/.zsh/aws-sso-toolkit.zsh
 # -- awsid: named AWS handles with read-only default (handles in ~/.zsh/local/)
-[[ -f ~/.zsh/aws-identity.zsh ]] && source ~/.zsh/aws-identity.zsh
-[[ -f ~/.zsh/github-cli-toolkit.zsh ]] && source ~/.zsh/github-cli-toolkit.zsh
+# -- ~/.zshenv normally loads awsid + ghid already (zshenv.block); skip if so.
+(( $+functions[awsid] )) || { [[ -f ~/.zsh/aws-identity.zsh ]] && source ~/.zsh/aws-identity.zsh; }
+(( $+functions[ghid] ))  || { [[ -f ~/.zsh/github-cli-toolkit.zsh ]] && source ~/.zsh/github-cli-toolkit.zsh; }
 [[ -f ~/.zsh/bookmarks.zsh ]] && source ~/.zsh/bookmarks.zsh
 [[ -f ~/.zsh/markdown-toolkit.zsh ]] && source ~/.zsh/markdown-toolkit.zsh
 [[ -f ~/.zsh/favorites.zsh ]] && source ~/.zsh/favorites.zsh

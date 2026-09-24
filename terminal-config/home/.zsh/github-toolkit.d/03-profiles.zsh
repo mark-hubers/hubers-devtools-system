@@ -50,15 +50,20 @@ _gh_profile_activate() {
 }
 
 ## Sync profile exports after ~/.gh-profiles.zsh (hand-edited files may set name without GH_PROFILE_* env)
+## Silent on BOTH streams: this runs at load, and ~/.zshenv loads it for every
+## zsh incl. scp. An inherited profile unknown here printed "Unknown profile" on stdout.
 _gh_profile_sync_startup() {
+   ## A parent exported a full context (e.g. `ghadmin zsh -c ...`): keep it.
+   ## Re-deriving from ~/.gh-profiles.zsh here wiped ghadmin's admin context.
+   [[ -n "$GH_ACTIVE_PROFILE" && -n "$GH_PROFILE_MODE" ]] && return 0
    if [[ -n "$GH_ACTIVE_PROFILE" ]]; then
-      if _gh_profile_activate "$GH_ACTIVE_PROFILE" 2>/dev/null; then
+      if _gh_profile_activate "$GH_ACTIVE_PROFILE" >/dev/null 2>&1; then
          return 0
       fi
       unset GH_ACTIVE_PROFILE GH_PROFILE_ORG GH_PROFILE_TOKEN GH_PROFILE_VIS GH_PROFILE_MODE
    fi
    if [[ -n "$GH_DEFAULT_PROFILE" ]]; then
-      _gh_profile_activate "$GH_DEFAULT_PROFILE" 2>/dev/null
+      _gh_profile_activate "$GH_DEFAULT_PROFILE" >/dev/null 2>&1
    fi
 }
 _gh_profile_sync_startup

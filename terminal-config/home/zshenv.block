@@ -1,0 +1,12 @@
+## >>> hubers-devtools identity (managed by INSTALL.sh) >>>
+## awsid + ghid for EVERY zsh, so `ssh <mac> 'awsid scrm; aws ...'` works.
+## .zshenv runs for scripts and scp too: these two files must print nothing
+## and set no env var on load (tests/tests.d/15-zshenv.sh checks both).
+## aws is an asdf shim; a plain `ssh host cmd` PATH lacks it. Append (never
+## prepend: system tools keep winning), once. .zshrc still puts shims first.
+if [[ -d ~/.asdf/shims && ":$PATH:" != *":$HOME/.asdf/shims:"* ]]; then
+   PATH="$PATH:$HOME/.asdf/shims"
+fi
+[[ -f ~/.zsh/aws-identity.zsh ]]       && source ~/.zsh/aws-identity.zsh
+[[ -f ~/.zsh/github-cli-toolkit.zsh ]] && source ~/.zsh/github-cli-toolkit.zsh
+## <<< hubers-devtools identity <<<
