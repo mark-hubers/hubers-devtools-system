@@ -26,7 +26,9 @@
 ## --     awsid check           every handle: profile exists, live role matches ro/rw
 ## --     awsid sso [SESSION]   every account the SSO login grants, which have no
 ## --                           profile / no handle, and the commands to add them
-## --     awsid off             unset AWS_PROFILE
+## --     awsid mint HANDLE     1-hour READ-ONLY key into this shell; never the long-lived one
+## --     awsid mint --ai-setup ~/.aws/ai/config for Claude Code: ro profiles that mint on use
+## --     awsid off             unset AWS_PROFILE (and any minted key)
 ## --     awsid reload          re-read the handles file
 ## --
 ## -- WHERE THE HANDLES LIVE
@@ -71,6 +73,8 @@ _AWSID_ACCTS=""
 _AWSID_NOTES=""
 ## -- Identity Center session name for `awsid sso` (awsid_sso_session NAME).
 _AWSID_SSO_SESSION=""
+## -- Host that mints for a Mac with no key (awsid_mint_host NAME).
+_AWSID_MINT_HOST=""
 
 _awsid_say() { printf '%s\n' "$*"; }
 _awsid_err() { printf '%s\n' "$*" >&2; }
@@ -79,7 +83,7 @@ _awsid_err() { printf '%s\n' "$*" >&2; }
 ## -- before an SSO error, so "first line" alone came out empty.
 _awsid_first_line() { printf '%s\n' "$1" | grep -m1 -v '^[[:space:]]*$'; }
 
-_awsid_reset() { _AWSID_ROWS=""; _AWSID_ACCTS=""; _AWSID_NOTES=""; _AWSID_SSO_SESSION=""; }
+_awsid_reset() { _AWSID_ROWS=""; _AWSID_ACCTS=""; _AWSID_NOTES=""; _AWSID_SSO_SESSION=""; _AWSID_MINT_HOST=""; }
 
 ## -- Registration functions, called BY the handles file.
 awsid_handle() {
@@ -91,7 +95,7 @@ awsid_handle() {
   case "$name" in *[!A-Za-z0-9_-]*|"") _awsid_err "  -ERROR- awsid_handle: bad name '$name'"; _AWSID_LOAD_ERRORS=$((${_AWSID_LOAD_ERRORS:-0} + 1)); return 2 ;; esac
   ## -- subcommand words are taken before handle lookup; a handle so named
   ## -- could never be reached
-  case "$name" in show|status|help|reload|off|clear|unset|list|ls|check|sso)
+  case "$name" in show|status|help|reload|off|clear|unset|list|ls|check|sso|mint)
     _awsid_err "  -ERROR- awsid_handle: '$name' is a subcommand, pick another name"; _AWSID_LOAD_ERRORS=$((${_AWSID_LOAD_ERRORS:-0} + 1)); return 2 ;; esac
   ## -- profile becomes an `aws --profile` value: a word, never a flag
   case "$profile" in ""|-*|*[[:space:]]*) _awsid_err "  -ERROR- awsid_handle $name: bad profile '$profile'"; _AWSID_LOAD_ERRORS=$((${_AWSID_LOAD_ERRORS:-0} + 1)); return 2 ;; esac
@@ -113,6 +117,13 @@ awsid_account() {
 }
 awsid_note() { _AWSID_NOTES="${_AWSID_NOTES:-}$*"$'\n'; }
 awsid_sso_session() { _AWSID_SSO_SESSION="${1:-}"; }
+## -- The Mac that holds the key. A Mac with no assume-role profile for a
+## -- handle (the MacBook Pro) asks this host to `awsid mint` over ssh.
+awsid_mint_host() {
+  case "${1:-}" in ""|-*|*[!A-Za-z0-9._@-]*)
+    _awsid_err "  -ERROR- awsid_mint_host: bad host '${1:-}'"; _AWSID_LOAD_ERRORS=$((${_AWSID_LOAD_ERRORS:-0} + 1)); return 2 ;; esac
+  _AWSID_MINT_HOST="$1"
+}
 
 ## -- Is PROFILE one of the table's profiles? (any mode)
 _awsid_profile_known() {
@@ -561,6 +572,184 @@ if not missing_prof and not missing_handle:
 PY
 }
 
+## --------------------------------------------------------------------------
+## awsid mint — a 1-hour READ-ONLY key, never the long-lived one
+## --------------------------------------------------------------------------
+## -- The long-lived hub key stays on the Mac that has it. mint assumes the
+## -- handle's `-ro` role for 3600s and hands out only that temporary key:
+## --   awsid mint scrm          export it into THIS shell (MacBook Pro, road)
+## --   awsid mint scrm --json   credential_process JSON (the AI-only config)
+## --   awsid mint --ai-setup    write ~/.aws/ai/config for Claude Code
+## -- There is no `mint rw`. A role whose name does not end in -ro, a key that
+## -- is not temporary (ASIA...), or a live sts answer in the wrong account or
+## -- on a non-ro role are all refused before anything is handed out.
+
+## -- Every call about the REAL identity reads the real files. Inside Claude
+## -- Code AWS_CONFIG_FILE points at ~/.aws/ai/config, whose profiles call back
+## -- into `awsid mint`; reading that file here would recurse forever.
+_awsid_real_aws() {
+  AWS_CONFIG_FILE="${AWSID_REAL_CONFIG:-$HOME/.aws/config}" \
+  AWS_SHARED_CREDENTIALS_FILE="${AWSID_REAL_CREDENTIALS:-$HOME/.aws/credentials}" \
+  aws "$@"
+}
+
+## -- PROFILE -> "KEY<TAB>SECRET<TAB>TOKEN<TAB>EXPIRATION" from a local
+## -- assume-role. Returns 3 when PROFILE is not an assume-role profile here
+## -- (no key on this Mac: the caller then asks the mint host).
+_awsid_mint_line() {
+  local profile="$1" role_arn src out
+  role_arn=$(_awsid_real_aws configure get role_arn --profile "$profile" 2>/dev/null)
+  src=$(_awsid_real_aws configure get source_profile --profile "$profile" 2>/dev/null)
+  [[ -n "$role_arn" && -n "$src" ]] || return 3
+  if ! _awsid_role_is_ro "${role_arn##*/}"; then
+    _awsid_err "  -ERROR- $profile assumes '${role_arn##*/}', not a read-only role. mint refuses."
+    return 1
+  fi
+  if out=$(_awsid_real_aws sts assume-role --profile "$src" --role-arn "$role_arn" \
+             --role-session-name "awsid-mint-$(hostname -s 2>/dev/null | cut -c1-40)" --duration-seconds 3600 \
+             --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken,Expiration]' --output text 2>/dev/null); then
+    printf '%s\n' "$out"; return 0
+  fi
+  out=$(_awsid_real_aws sts assume-role --profile "$src" --role-arn "$role_arn" \
+          --role-session-name "awsid-mint-$(hostname -s 2>/dev/null | cut -c1-40)" --duration-seconds 3600 \
+          --query 'Credentials.AccessKeyId' --output text 2>&1 >/dev/null)
+  _awsid_err "  -ERROR- assume-role for $profile failed:"
+  _awsid_err "          $(_awsid_first_line "$out")"
+  return 1
+}
+
+_awsid_mint() {
+  local handle="${1:-}" want=env
+  case "$handle" in
+    --ai-setup) _awsid_ai_setup; return $? ;;
+    ""|-*) _awsid_err "  usage: awsid mint HANDLE [--json]    (read-only, 1 hour)"
+           _awsid_err "         awsid mint --ai-setup        (write ~/.aws/ai/config for Claude Code)"; return 2 ;;
+  esac
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) want=json ;;
+      --raw)  want=raw ;;
+      ro|read|readonly) ;;
+      rw|write) _awsid_err "  -ERROR- mint is read-only by design. There is no 'awsid mint $handle rw'."; return 2 ;;
+      *) _awsid_err "  -ERROR- awsid mint: unknown option '$1'"; return 2 ;;
+    esac
+    shift
+  done
+
+  local profile expect line rc=0
+  profile=$(_awsid_profile_for "$handle" ro)
+  if [[ -z "$profile" ]]; then
+    _awsid_err "  -ERROR- no read-only handle '$handle'. mint only takes ro handles ('awsid list')."
+    return 2
+  fi
+  expect=$(_awsid_account_for "$handle" ro)
+
+  line=$(_awsid_mint_line "$profile") || rc=$?
+  if [[ $rc -eq 3 ]]; then
+    if [[ -z "${_AWSID_MINT_HOST:-}" ]]; then
+      _awsid_err "  -ERROR- '$handle' ($profile) is not an assume-role profile on this Mac, and the"
+      _awsid_err "          handles file sets no awsid_mint_host to ask. Nothing minted."
+      return 1
+    fi
+    rc=0
+    ## -- the remote runs a plain non-interactive zsh: ~/.zshenv loads awsid
+    line=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$_AWSID_MINT_HOST" "awsid mint $handle --raw") || rc=$?
+    if [[ $rc -ne 0 ]]; then
+      _awsid_err "  -ERROR- mint on $_AWSID_MINT_HOST failed (ssh rc=$rc). Nothing minted."
+      return 1
+    fi
+  elif [[ $rc -ne 0 ]]; then
+    return 1
+  fi
+
+  local key secret token exp extra
+  IFS=$'\t' read -r key secret token exp extra <<EOF
+$line
+EOF
+  ## -- temporary keys start ASIA; a long-lived AKIA key is never handed out
+  case "$key" in ASIA[A-Z0-9]*) ;; *)
+    _awsid_err "  -ERROR- mint did not return a temporary (ASIA...) key. Refused."; return 1 ;; esac
+  ## -- these land in JSON and in the environment: STS alphabet only
+  case "$key$secret$token" in *[!A-Za-z0-9+/=]*|"")
+    _awsid_err "  -ERROR- minted credentials have unexpected characters. Refused."; return 1 ;; esac
+  case "$exp" in [0-9][0-9][0-9][0-9]-*T*) ;; *)
+    _awsid_err "  -ERROR- minted credentials have no expiration. Refused."; return 1 ;; esac
+  if [[ -n "$extra" || -z "$secret" || -z "$token" ]]; then
+    _awsid_err "  -ERROR- mint output malformed. Refused."; return 1
+  fi
+
+  ## -- Verify what was minted, live, before handing it out. The keys go to
+  ## -- the child through its environment, never its command line.
+  local who acct role
+  if ! who=$(unset AWS_PROFILE AWS_DEFAULT_PROFILE
+             AWS_ACCESS_KEY_ID="$key" AWS_SECRET_ACCESS_KEY="$secret" AWS_SESSION_TOKEN="$token" \
+             aws sts get-caller-identity --query '[Account,Arn]' --output text 2>/dev/null); then
+    _awsid_err "  -ERROR- the minted key does not authenticate. Nothing handed out."; return 1
+  fi
+  acct=${who%%$'\t'*}
+  role=$(_awsid_role_of "${who##*$'\t'}")
+  if [[ "$acct" != "$expect" ]]; then
+    _awsid_err "  -FAIL-  minted key lands in account $acct, but the table says $expect. Refused."; return 1
+  fi
+  if ! _awsid_role_is_ro "$role"; then
+    _awsid_err "  -FAIL-  minted key is role '$role', not read-only. Refused."; return 1
+  fi
+
+  case "$want" in
+    raw)  printf '%s\t%s\t%s\t%s\n' "$key" "$secret" "$token" "$exp" ;;
+    json) printf '{"Version": 1, "AccessKeyId": "%s", "SecretAccessKey": "%s", "SessionToken": "%s", "Expiration": "%s"}\n' \
+            "$key" "$secret" "$token" "$exp" ;;
+    env)
+      unset AWS_PROFILE AWS_DEFAULT_PROFILE
+      export AWS_ACCESS_KEY_ID="$key" AWS_SECRET_ACCESS_KEY="$secret" AWS_SESSION_TOKEN="$token"
+      export AWSID_MINT_HANDLE="$handle" AWSID_MINT_EXPIRES="$exp"
+      _awsid_say "  -PASS- '$handle' read-only, temporary. Expires $exp"
+      _awsid_say "  account : $acct  ($(_awsid_account_name "$acct"))"
+      _awsid_say "  role    : $role"
+      _awsid_say "  'awsid off' clears it."
+      ;;
+  esac
+  return 0
+}
+
+## -- ~/.aws/ai/config: one profile per READ-ONLY handle, each minting on use
+## -- through credential_process. Profile names match the real ro profiles, so
+## -- `awsid scrm` works inside Claude Code and `awsid scrm rw` finds nothing.
+_awsid_ai_setup() {
+  local dir="${AWSID_AI_DIR:-$HOME/.aws/ai}" cfg tmp rows n m p a l region wrote="" skipped=""
+  cfg="$dir/config"
+  tmp="$cfg.tmp.$$"
+  mkdir -p "$dir" && chmod 700 "$dir" || { _awsid_err "  -ERROR- cannot create $dir"; return 1; }
+  rows=$(printf '%s' "$_AWSID_ROWS" | while read -r n m p a l; do
+    [[ "$m" == ro && -n "$p" ]] || continue
+    if [[ -n "$(_awsid_real_aws configure get role_arn --profile "$p" 2>/dev/null)" ]]; then
+      region=$(_awsid_real_aws configure get region --profile "$p" 2>/dev/null)
+      printf '%s %s %s\n' "$n" "$p" "${region:-us-east-1}"
+    else
+      printf 'SKIP %s %s\n' "$n" "$p"
+    fi
+  done)
+  {
+    printf '%s\n' "## -- AI-ONLY AWS config. Written by 'awsid mint --ai-setup'; rerun it, do not edit."
+    printf '%s\n' "## -- READ-ONLY handles only. Each profile mints a 1-hour key through awsid when used."
+    printf '%s\n' "## -- Claude Code reads this via AWS_CONFIG_FILE. Write profiles do not exist here."
+    printf '%s\n' "$rows" | while read -r n p region; do
+      [[ -n "$n" && "$n" != SKIP ]] || continue
+      printf '\n[profile %s]\n' "$p"
+      printf 'credential_process = /bin/zsh -c "awsid mint %s --json"\n' "$n"
+      printf 'region = %s\n' "$region"
+    done
+  } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg" || { rm -f "$tmp"; _awsid_err "  -ERROR- could not write $cfg"; return 1; }
+  [[ -f "$dir/credentials" ]] || : > "$dir/credentials"
+  chmod 600 "$dir/credentials"
+  wrote=$(printf '%s\n' "$rows" | awk '$1 != "SKIP" && NF { printf " %s", $1 }')
+  skipped=$(printf '%s\n' "$rows" | awk '$1 == "SKIP" { printf " %s", $2 }')
+  _awsid_say "  -PASS- wrote $cfg  (read-only handles:${wrote:- none})"
+  [[ -n "$skipped" ]] && _awsid_say "  -WARNING- skipped (not an assume-role profile here):$skipped"
+  return 0
+}
+
 _awsid_help() {
   _awsid_say "  awsid                 what is active right now (verified live)"
   _awsid_say "  awsid HANDLE          bind HANDLE read-only"
@@ -568,7 +757,10 @@ _awsid_help() {
   _awsid_say "  awsid list            every handle -> profile, account, access"
   _awsid_say "  awsid check           verify every handle against config and live sts"
   _awsid_say "  awsid sso [SESSION]   accounts the SSO login grants; missing profiles/handles"
-  _awsid_say "  awsid off             unset AWS_PROFILE"
+  _awsid_say "  awsid mint HANDLE     1-hour READ-ONLY key into this shell (asks awsid_mint_host"
+  _awsid_say "                        over ssh when this Mac has no key)"
+  _awsid_say "  awsid mint --ai-setup write ~/.aws/ai/config: ro-only profiles for Claude Code"
+  _awsid_say "  awsid off             unset AWS_PROFILE and any minted key"
   _awsid_say "  awsid reload          re-read $AWSID_HANDLES_FILE"
 }
 
@@ -587,7 +779,7 @@ awsid() {
       ## -- static keys in the environment OUTRANK the profile, so clearing the
       ## -- profile alone can report a clean slate over a live write identity.
       local cleared="" v
-      for v in AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN; do
+      for v in AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWSID_MINT_HANDLE AWSID_MINT_EXPIRES; do
         if [[ -n "$(printenv "$v" 2>/dev/null)" ]]; then cleared="$cleared $v"; fi
         unset "$v"
       done
@@ -602,6 +794,8 @@ awsid() {
     list|ls) _awsid_list; return 0 ;;
     check)   shift; _awsid_check "$@"; return $? ;;
     sso)     shift; _awsid_sso "$@"; return $? ;;
+    ## -- not in a subshell: the default mode exports into THIS shell
+    mint)    shift; _awsid_mint "$@"; return $? ;;
   esac
 
   ## -- Static keys in the environment would silently outrank whatever is

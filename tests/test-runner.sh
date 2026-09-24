@@ -49,6 +49,7 @@ run_all_tests() {
     test_github_properties_rulesets
     test_bookmarks
     test_aws_identity
+    test_awsid_mint
     test_zshenv
     test_github_toolkit_integration
 
@@ -107,6 +108,9 @@ run_single_test() {
             ;;
         aws-identity|awsid)
             test_aws_identity
+            ;;
+        mint|awsid-mint)
+            test_awsid_mint
             ;;
         zshenv|env)
             test_zshenv
