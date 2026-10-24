@@ -426,14 +426,15 @@ ghaudit() {
          done
          _gh_rule
          ;;
-      ## The three GHE audits, fronted here so they sit with the rest of the gh
+      ## The GHE audits, fronted here so they sit with the rest of the gh
       ## tooling. They are read-only and bash 4+; args pass straight through.
-      access|keys|apps)
+      access|keys|apps|history)
          local rel
          case "$subcmd" in
-            access) rel="audits/audit-effective-access.sh" ;;
-            keys)   rel="audits/audit-deploy-keys.sh" ;;
-            apps)   rel="audits/audit-app-installs.sh" ;;
+            access)  rel="audits/audit-effective-access.sh" ;;
+            keys)    rel="audits/audit-deploy-keys.sh" ;;
+            apps)    rel="audits/audit-app-installs.sh" ;;
+            history) rel="audits/audit-history.sh" ;;
          esac
          local script
          script=$(_gh_ghe_script "$rel") || return 1
@@ -450,8 +451,10 @@ ghaudit() {
          echo "  ghaudit keys [--json] [--days N] [--org O]  Deploy keys: overdue, due soon, malformed, write-capable"
          echo "  ghaudit apps [--json] [--days N] [--new-only]"
          echo "                                             Who installed or widened a GitHub App"
+         echo "  ghaudit history team|repo|actor|user <name> [--action A] [--since YYYY-MM] [--json]"
+         echo "                                             What happened to it, who did it, when (GitHub audit log)"
          echo ""
-         echo "  access/keys/apps run the scripts in the GHE workspace (GH_GHE_BUILDOUT)."
+         echo "  access/keys/apps/history run the scripts in the GHE workspace (GH_GHE_BUILDOUT)."
          [[ -n "$subcmd" && "$subcmd" != "help" ]] && return 1
          return 0
          ;;

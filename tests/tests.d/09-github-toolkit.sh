@@ -68,6 +68,25 @@ test_github_toolkit() {
         fail_test "UI helper verification failed"
     fi
 
+    # -- ghaudit history: help lists it, and the route reaches audit-history.sh with
+    # -- every argument intact. A stand-in script records what it was given, so the
+    # -- test needs no network and proves the wiring, not GitHub.
+    local hist_dir
+    hist_dir=$(mktemp -d)
+    mkdir -p "$hist_dir/audits"
+    printf '#!/bin/bash\nprintf "%%s|" "$@" > "%s/args"\n' "$hist_dir" > "$hist_dir/audits/audit-history.sh"
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        ghaudit help | grep -q 'ghaudit history' || exit 1
+        GH_GHE_BUILDOUT=\"$hist_dir\" ghaudit history team sre --since 2026-05 || exit 1
+        [[ \"\$(cat \"$hist_dir/args\")\" == 'team|sre|--since|2026-05|' ]] || exit 1
+    " > /dev/null 2>&1; then
+        pass_test "ghaudit history is listed and routes to audits/audit-history.sh with args intact"
+    else
+        fail_test "ghaudit history help or routing failed"
+    fi
+    rm -rf "$hist_dir"
+
     if zsh -c "
         source \"$source_toolkit_file\"
         _gh_parse_target '  owner/repo  ' || exit 1

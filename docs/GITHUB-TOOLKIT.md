@@ -160,8 +160,9 @@ ghruleset enforce alvaria-bu/other-repo scrm-baseline evaluate
 | `ghaudit access <login> --org O` | What that identity can actually see, and why (DIRECT / TEAM / INHERITED) |
 | `ghaudit keys [--json] [--days N]` | Deploy keys past rotation, malformed, or write-capable |
 | `ghaudit apps [--json] [--days N] [--new-only]` | Who installed or widened a GitHub App |
+| `ghaudit history team\|repo\|actor\|user <name> [--action A] [--since YYYY-MM] [--json]` | What happened to it, who did it, when. Reads the GitHub audit log (180 days). Stops with an error if GitHub ignored the filter, and always says how many events it read |
 
-`access`, `keys`, `apps` run the audit scripts in the GHE workspace. Default location is `~/clauda-workspaces/ghe/buildout`; override with `GH_GHE_BUILDOUT`. They are read-only and need brew `bash` (4+).
+`access`, `keys`, `apps`, `history` run the audit scripts in the GHE workspace. Default location is `~/clauda-workspaces/ghe/buildout`; override with `GH_GHE_BUILDOUT`. They are read-only and need brew `bash` (4+).
 
 ### Utilities
 

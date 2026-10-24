@@ -622,6 +622,7 @@ GHE AUDITS (read-only, run from the GHE workspace):
   ghaudit access <login> --org <o>  - What can this identity see, and why
   ghaudit keys [--json]             - Deploy keys past rotation / write-capable
   ghaudit apps [--days N]           - Who installed or widened a GitHub App
+  ghaudit history team <slug>       - What happened to a team/repo/actor/user, who, when
 
   (target: org-name = org scope, owner/repo = repo, omit = current repo)
 
