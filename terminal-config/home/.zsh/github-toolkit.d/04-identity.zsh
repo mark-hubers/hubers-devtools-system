@@ -40,6 +40,9 @@ _gh_id_valid_name() {
    [[ "$name" == "." || "$name" == ".." ]] && return 1
    [[ "$name" == *".."* ]] && return 1
    [[ "$name" == /* ]] && return 1
+   ## A leading "-" is a flag, not a name: `ghid import --help` once made an
+   ## identity called "--help" (2026-12-02).
+   [[ "$name" == -* ]] && return 1
    ## Engine/locale-independent charset check: reject if ANY char is outside
    ## [A-Za-z0-9._-]. This also catches newline, glob, and unicode bytes.
    [[ "$name" == *[!A-Za-z0-9._-]* ]] && return 1
@@ -67,9 +70,17 @@ _gh_id_current_name() {
 _gh_id_account_in_dir() {
    local dir="${1:-}"
    [[ -n "$dir" && -d "$dir" ]] || return 0
+   ## 1Password identity: report the login it is pinned to. No op call here,
+   ## so listing never pops up Touch ID.
+   if _gh_id_is_op "$dir"; then
+      _gh_id_read_line "$dir/expect"
+      return 0
+   fi
    ## Handle both gh wordings ("...account NAME" and older "...as NAME") and any
    ## host (not just github.com), so GitHub Enterprise dirs parse too.
-   GH_CONFIG_DIR="$dir" gh auth status 2>/dev/null | awk '
+   ## GH_TOKEN/GITHUB_TOKEN outrank the dir in gh, so drop them for this
+   ## lookup, or every row reads as whatever token this shell holds.
+   ( unset GH_TOKEN GITHUB_TOKEN; GH_CONFIG_DIR="$dir" gh auth status 2>/dev/null ) | awk '
       /Logged in to .* account / { for (i=1;i<=NF;i++) if ($i=="account") { a=$(i+1); gsub(/\(.*/,"",a) } if (first=="") first=a }
       /Logged in to .* as /      { for (i=1;i<=NF;i++) if ($i=="as")      { a=$(i+1); gsub(/\(.*/,"",a) } if (first=="") first=a }
       /Active account: true/     { print a; found=1; exit }
@@ -134,8 +145,125 @@ _gh_id_use_quiet() {
    ## Enforce 700 on EVERY bind, not just creation (a restored/backup dir or a
    ## different umask could otherwise leave hosts.yml world-readable).
    chmod 700 "$dir" 2>/dev/null
+   ## A GH_TOKEN from a 1Password identity outranks GH_CONFIG_DIR in gh, so it
+   ## must go, or the new identity is a lie. Only now, once nothing above can
+   ## fail: a failed bind must keep the old token with the old binding.
+   _gh_id_token_drop
    export GH_CONFIG_DIR="$dir"
    export GH_ACTIVE_IDENTITY="$name"
+   return 0
+}
+
+# --- 1Password-backed identities (your own token, keychain untouched) ------
+## An identity dir that holds an "op-ref" file is 1Password-backed. Its token
+## is read with `op read` when you bind, and exported as GH_TOKEN for THIS
+## shell only. It never goes through `gh auth login`, so nothing is written to
+## disk or to the macOS keychain.
+##
+## Why: gh keeps tokens in the keychain keyed by host + login, and every
+## identity with the same login shares that one entry. On 2026-12-02 a classic
+## token for Mark-Hubers_alvaria, imported the normal way, overwrote the
+## `work` login. Some API calls (adding repos to a GitHub App install) refuse
+## the gh login and need that classic token, so both must live side by side.
+##
+## Files in the identity dir (no secrets): op-ref = the op:// reference,
+## expect = the GitHub login the token must belong to.
+
+## True if identity dir $1 is 1Password-backed
+_gh_id_is_op() {
+   [[ -f "${1:-}/op-ref" ]]
+}
+
+## Echo the first line of a small file (empty if missing)
+_gh_id_read_line() {
+   local line=""
+   [[ -r "${1:-}" ]] && IFS= read -r line < "$1"
+   echo "$line"
+}
+
+## Run "$@" with xtrace OFF, then put it back. Every line that touches the
+## token goes through here. A bash `trap ... RETURN` is not enough: under
+## `set -T` it fires on every nested function return and turns tracing back
+## on halfway (Copilot, 2026-12-14, reproduced: 2 trace lines held the token).
+_gh_id_untraced() {
+   if [ -n "${ZSH_VERSION:-}" ]; then
+      setopt localoptions no_xtrace 2>/dev/null
+      "$@"
+      return $?
+   fi
+   local _gh_id_was_x=0 _gh_id_rc
+   case "$-" in *x*) _gh_id_was_x=1; set +x ;; esac
+   "$@"; _gh_id_rc=$?
+   [ "$_gh_id_was_x" = 1 ] && set -x
+   return $_gh_id_rc
+}
+
+## Checksum of the current GH_TOKEN. GH_ID_TOKEN_OWNED holds it, so ghid can
+## tell its own token from one something else exported later. A CRC, not a
+## secret: it marks which token, it does not protect one. Call untraced.
+_gh_id_token_fp() {
+   printf '%s' "${GH_TOKEN:-}" | cksum | awk '{print $1}'
+}
+
+## Drop a GH_TOKEN that ghid exported. Never touches one set by anything else,
+## including one exported over ours after the bind: then only our marker goes.
+_gh_id_token_drop() {
+   [[ -n "${GH_ID_TOKEN_OWNED:-}" ]] || return 0
+   _gh_id_untraced _gh_id_token_drop_impl
+   return 0
+}
+_gh_id_token_drop_impl() {
+   if [[ -n "${GH_TOKEN:-}" && "$(_gh_id_token_fp)" == "$GH_ID_TOKEN_OWNED" ]]; then
+      unset GH_TOKEN
+   fi
+   unset GH_ID_TOKEN_OWNED
+}
+
+## True if this shell holds the 1Password token ghid exported (not a later one)
+_gh_id_token_owned() {
+   [[ -n "${GH_ID_TOKEN_OWNED:-}" ]] || return 1
+   _gh_id_untraced _gh_id_token_owned_impl
+}
+_gh_id_token_owned_impl() {
+   [[ -n "${GH_TOKEN:-}" && "$(_gh_id_token_fp)" == "$GH_ID_TOKEN_OWNED" ]]
+}
+
+## Bind THIS shell to 1Password-backed identity $1. The token is read and its
+## owner checked BEFORE anything changes, so a failure leaves the old binding
+## exactly as it was. The token travels only in variables and env, never argv.
+_gh_id_op_bind() {
+   _gh_id_untraced _gh_id_op_bind_impl "$@"
+}
+_gh_id_op_bind_impl() {
+   local name="${1:-}"
+   local dir ref expect tok login
+   dir="$(_gh_id_dir "$name")"
+   ref="$(_gh_id_read_line "$dir/op-ref")"
+   expect="$(_gh_id_read_line "$dir/expect")"
+   if [[ -z "$ref" || -z "$expect" ]]; then
+      echo "✗ Identity '$name' is missing op-ref or expect in $dir" >&2
+      return 1
+   fi
+   if ! command -v op >/dev/null 2>&1; then
+      echo "✗ 1Password CLI 'op' not found (brew install 1password-cli)" >&2
+      return 1
+   fi
+   echo "🔑 Reading the token from 1Password. It may ask for Touch ID." >&2
+   tok="$(op read "$ref" 2>/dev/null | tr -d '\r\n')"
+   if [[ -z "$tok" ]]; then
+      echo "✗ 1Password returned nothing for: $ref" >&2
+      echo "  Check it by hand:  op read \"$ref\" >/dev/null && echo ok" >&2
+      return 1
+   fi
+   ## A token for the wrong account still authenticates. Check the owner.
+   login="$(unset GITHUB_TOKEN; GH_TOKEN="$tok" gh api user --jq .login 2>/dev/null)"
+   if [[ "$login" != "$expect" ]]; then
+      echo "✗ The 1Password token logs in as '${login:-nobody (expired or revoked?)}', expected '$expect'" >&2
+      return 1
+   fi
+   _gh_id_use_quiet "$name" || return 1
+   export GH_TOKEN="$tok"
+   export GH_ID_TOKEN_OWNED="$(_gh_id_token_fp)"
    return 0
 }
 
@@ -182,6 +310,11 @@ _gh_id_chpwd_hook() {
       echo "  Create it first:  ghid import $marker [account]   (or: ghid login $marker)"
       return 0
    fi
+   ## A cd must never pop up a 1Password / Touch ID prompt. Ask instead.
+   if _gh_id_is_op "$(_gh_id_dir "$marker")"; then
+      echo "🔐 ghid: .gh-id wants '$marker' (a 1Password identity). Bind it with: ghid use $marker"
+      return 0
+   fi
    if _gh_id_use_quiet "$marker"; then
       echo "🔐 ghid: bound to '$marker' (from .gh-id)"
    fi
@@ -214,6 +347,15 @@ ghid() {
             echo "✗ Invalid identity name: '$name'"
             echo "  Allowed: letters, digits, dot, underscore, hyphen (no '..')"
             return 1
+         fi
+         if _gh_id_is_op "$(_gh_id_dir "$name")"; then
+            if ! _gh_id_op_bind "$name"; then
+               echo "✗ Not bound. This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
+               return 1
+            fi
+            echo "✓ This shell → identity '$name' (github.com: $(_gh_id_account_in_dir "$GH_CONFIG_DIR"), token from 1Password, this shell only)"
+            [[ "${GH_ID_PUSH_ROUTE:-}" == "1" ]] && echo "  git push → '$name' (routing on)"
+            return 0
          fi
          _gh_id_use_quiet "$name" || { echo "✗ Could not bind identity '$name'"; return 1; }
          local acct
@@ -272,7 +414,9 @@ ghid() {
          local name="" scopes=""
          while [[ $# -gt 0 ]]; do
             case "$1" in
-               --scopes|-s) scopes="${2:-}"; shift 2 ;;
+               ## A flag with no value made `shift 2` fail and this loop spin forever
+               --scopes|-s) [[ $# -ge 2 ]] || { echo "✗ $1 needs a value"; return 1; }
+                            scopes="$2"; shift 2 ;;
                *)           [[ -z "$name" ]] && name="$1"; shift ;;
             esac
          done
@@ -282,6 +426,11 @@ ghid() {
             return 1
          fi
          _gh_id_valid_name "$name" || { echo "✗ Invalid identity name: '$name'"; return 1; }
+         if _gh_id_is_op "$(_gh_id_dir "$name")"; then
+            echo "✗ '$name' is a 1Password identity. A gh login here would write the shared keychain."
+            echo "  Use another name, or bind it with: ghid use $name"
+            return 1
+         fi
          _gh_id_use_quiet "$name" || return 1
          echo "🌐 Logging into isolated identity '$name' (config dir: $GH_CONFIG_DIR)"
          ## GH_CONFIG_DIR is already exported by _gh_id_use_quiet, so this auth
@@ -294,14 +443,24 @@ ghid() {
          ;;
 
       import)
+         ## The whole import handles a token, so it runs untraced end to end.
+         ## The internal label below is the real body; not for direct use.
+         _gh_id_untraced ghid __import_untraced "$@"
+         return $?
+         ;;
+
+      __import_untraced)
          local name="${1:-}"
          [[ $# -gt 0 ]] && shift
          local account="" tokfile="" expect="" use_stdin=0
          while [[ $# -gt 0 ]]; do
             case "$1" in
-               --token-file) tokfile="${2:-}"; shift 2 ;;
+               ## A flag with no value made `shift 2` fail and this loop spin forever
+               --token-file|--expect)
+                             [[ $# -ge 2 ]] || { echo "✗ $1 needs a value"; return 1; }
+                             if [[ "$1" == --expect ]]; then expect="$2"; else tokfile="$2"; fi
+                             shift 2 ;;
                --stdin)      use_stdin=1; shift ;;
-               --expect)     expect="${2:-}"; shift 2 ;;
                --*)          echo "✗ Unknown flag: $1"; return 1 ;;
                *)            account="$1"; shift ;;
             esac
@@ -321,20 +480,18 @@ ghid() {
             return 1
          fi
          _gh_id_valid_name "$name" || { echo "✗ Invalid identity name: '$name'"; return 1; }
+         if _gh_id_is_op "$(_gh_id_dir "$name")"; then
+            echo "✗ '$name' is a 1Password identity. Importing would write the shared keychain."
+            echo "  Use another name, or bind it with: ghid use $name"
+            return 1
+         fi
          if [[ -n "$tokfile" && $use_stdin -eq 1 ]]; then
             echo "✗ Use --token-file OR --stdin, not both"
             return 1
          fi
-         ## Keep the token out of the xtrace stream for the WHOLE path below, not
-         ## just the login call. zsh restores at function exit via localoptions;
-         ## bash has no such thing, so restore on RETURN instead.
-         if [ -n "${ZSH_VERSION:-}" ]; then
-            setopt localoptions no_xtrace 2>/dev/null
-         else
-            case "$-" in
-               *x*) set +x; trap 'set -x; trap - RETURN' RETURN ;;
-            esac
-         fi
+         ## xtrace is already off here: `import)` above runs this through
+         ## _gh_id_untraced. The old bash RETURN-trap guard leaked the token under
+         ## `set -T` (2 trace lines, measured 2026-12-14), so it is gone.
          local tok=""
          if [[ -n "$tokfile" || $use_stdin -eq 1 ]]; then
             if [[ -z "$expect" ]]; then
@@ -357,14 +514,18 @@ ghid() {
             ## Read the token from the GLOBAL gh config — NOT whatever this shell is
             ## currently bound to (a bound shell would otherwise copy ITS token into
             ## the new identity = cross-identity bleed). Subshell unsets the binding.
+            ## GH_TOKEN/GITHUB_TOKEN too: `gh auth token` returns them over the
+            ## global login, so a bound 1Password token would be copied into the
+            ## keychain, the very overwrite `ghid add` exists to avoid (Copilot,
+            ## 2026-12-14, reproduced).
             if [[ -n "$account" ]]; then
-               tok="$(unset GH_CONFIG_DIR; gh auth token --user "$account" 2>/dev/null)"
+               tok="$(unset GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN; gh auth token --user "$account" 2>/dev/null)"
                if [[ -z "$tok" ]]; then
                   echo "✗ No token for global account '$account'. Try: ghlist"
                   return 1
                fi
             else
-               tok="$(unset GH_CONFIG_DIR; gh auth token 2>/dev/null)"
+               tok="$(unset GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN; gh auth token 2>/dev/null)"
                if [[ -z "$tok" ]]; then
                   echo "✗ No active global gh token to import. Log in globally first, or use: ghid login $name"
                   return 1
@@ -375,6 +536,13 @@ ghid() {
          ## seed must not leave this shell bound to a half-built identity, and must not
          ## leave a stub dir behind that later reads as a real identity.
          local prev_cfg="${GH_CONFIG_DIR:-}" prev_id="${GH_ACTIVE_IDENTITY:-}"
+         ## A 1Password token is part of the binding too: _gh_id_use_quiet drops
+         ## it, so keep it to put back on failure (xtrace is already off here).
+         local prev_tok="" prev_fp=""
+         if _gh_id_token_owned; then
+            prev_tok="${GH_TOKEN:-}"
+            prev_fp="${GH_ID_TOKEN_OWNED:-}"
+         fi
          local existed=0
          [[ -d "$(_gh_id_dir "$name")" ]] && existed=1
          _gh_id_use_quiet "$name" || return 1
@@ -392,6 +560,10 @@ ghid() {
             if [[ -n "$prev_cfg" ]]; then
                export GH_CONFIG_DIR="$prev_cfg"
                export GH_ACTIVE_IDENTITY="$prev_id"
+               if [[ -n "$prev_tok" ]]; then
+                  export GH_TOKEN="$prev_tok"
+                  export GH_ID_TOKEN_OWNED="$prev_fp"
+               fi
             else
                unset GH_CONFIG_DIR GH_ACTIVE_IDENTITY
             fi
@@ -399,6 +571,80 @@ ghid() {
             return 1
          fi
          echo "✓ Identity '$name' seeded (github.com: ${acct:-unknown}). This shell is now bound to it."
+         ;;
+
+      add)
+         ## 1Password-backed identity: your own token, kept only in 1Password.
+         local name="${1:-}"
+         [[ $# -gt 0 ]] && shift
+         local ref="" expect=""
+         while [[ $# -gt 0 ]]; do
+            case "$1" in
+               --op|--expect)
+                  [[ $# -ge 2 ]] || { echo "✗ $1 needs a value"; return 1; }
+                  if [[ "$1" == --op ]]; then ref="$2"; else expect="$2"; fi
+                  shift 2 ;;
+               *) echo "✗ Unknown argument: $1"; return 1 ;;
+            esac
+         done
+         if [[ -z "$name" || -z "$ref" || -z "$expect" ]]; then
+            echo "Usage: ghid add <name> --op \"op://<vault>/<item>/<field>\" --expect <gh-login>"
+            echo ""
+            echo "  An identity whose token lives ONLY in 1Password. 'ghid use <name>'"
+            echo "  reads it with 'op read' and sets GH_TOKEN for that shell only."
+            echo "  Nothing goes to disk or the keychain, so it sits safely beside a"
+            echo "  normal login for the same account (e.g. your 'work' login)."
+            echo "  For API calls that refuse the gh login and need your own token."
+            echo "  --expect is required: a token for the wrong account still logs in."
+            echo ""
+            echo "  e.g. ghid add work-pat --op \"op://<vault>/<item>/credential\" --expect Mark-Hubers_alvaria"
+            return 1
+         fi
+         _gh_id_valid_name "$name" || { echo "✗ Invalid identity name: '$name'"; return 1; }
+         if [[ "$ref" != op://* || "$ref" == *$'\n'* ]]; then
+            echo "✗ --op must be a 1Password reference starting with op://"
+            return 1
+         fi
+         local dir existed=0 old_ref="" old_expect=""
+         dir="$(_gh_id_dir "$name")"
+         if [[ -d "$dir" ]]; then
+            if _gh_id_is_op "$dir"; then
+               existed=1
+               old_ref="$(_gh_id_read_line "$dir/op-ref")"
+               old_expect="$(_gh_id_read_line "$dir/expect")"
+            elif [[ -f "$dir/hosts.yml" ]]; then
+               echo "✗ '$name' already holds a gh login. Pick a new name, e.g. ${name}-pat"
+               return 1
+            else
+               existed=1   ## empty dir from a bare 'ghid use': fine to fill
+            fi
+         fi
+         mkdir -p "$GH_ID_HOME" "$dir" || return 1
+         chmod 700 "$GH_ID_HOME" "$dir" 2>/dev/null
+         ## A failed write must take the same rollback as a failed bind: on an
+         ## update, a half-written pair (new op-ref, old expect) would make the
+         ## next `ghid use` bind the new item unchecked (Grok, 2026-12-14,
+         ## reproduced with a locked expect file).
+         local wrote=1
+         ( umask 077
+           printf '%s\n' "$ref"    > "$dir/op-ref" &&
+           printf '%s\n' "$expect" > "$dir/expect" ) 2>/dev/null || wrote=0
+         if [[ "$wrote" != 1 ]] || ! _gh_id_op_bind "$name"; then
+            [[ "$wrote" != 1 ]] && echo "✗ Could not write the identity files in $dir"
+            if [[ -n "$old_ref" ]]; then
+               ( umask 077
+                 printf '%s\n' "$old_ref"    > "$dir/op-ref"
+                 printf '%s\n' "$old_expect" > "$dir/expect" )
+            elif (( existed )); then
+               rm -f "$dir/op-ref" "$dir/expect"
+            else
+               rm -rf "$dir"
+            fi
+            echo "✗ Identity '$name' NOT added. This shell is unchanged."
+            return 1
+         fi
+         echo "✓ Identity '$name' added (github.com: $expect, token from 1Password). This shell is now bound to it."
+         echo "  No token was written to disk or the keychain. Other shells: ghid use $name"
          ;;
 
       show|"")
@@ -416,6 +662,13 @@ ghid() {
             _gh_kv "Identity" "$name"
             _gh_kv "Config dir" "$cfg"
             _gh_kv "Account" "${acct:-(not logged in)}"
+            if _gh_id_is_op "$cfg"; then
+               if _gh_id_token_owned; then
+                  _gh_kv "Token" "1Password → GH_TOKEN (this shell only)"
+               else
+                  _gh_kv "Token" "⚠ not loaded in this shell. Run: ghid use $name"
+               fi
+            fi
             if [[ "${GH_ID_PUSH_ROUTE:-}" == "1" ]]; then
                _gh_kv "git push" "→ this identity (ghid push routing ON, this shell)"
             elif _gh_id_push_helper_ok; then
@@ -450,6 +703,7 @@ ghid() {
             [ -d "$d" ] || continue
             nm="${d##*/}"
             acct="$(_gh_id_account_in_dir "$d")"
+            _gh_id_is_op "$d" && acct="$acct [1Password]"
             mark=""
             [[ "$nm" == "$current" ]] && mark="←  this shell"
             printf "  %-18s %-26s %s\n" "$nm" "${acct:-(not logged in)}" "$mark"
@@ -459,6 +713,7 @@ ghid() {
          ;;
 
       clear)
+         _gh_id_token_drop   ## a 1Password GH_TOKEN would outlive the binding
          unset GH_CONFIG_DIR
          unset GH_ACTIVE_IDENTITY
          _gh_id_push_route_clear   ## also drop push routing (no identity to route to)
@@ -522,6 +777,9 @@ _gh_id_help() {
    echo "  ghid import <name> --token-file F --expect <login>   Seed from a PAT"
    echo "                         (service accounts; --expect is required, it asserts"
    echo "                          the token really belongs to that account)"
+   echo "  ghid add <name> --op \"op://...\" --expect <login>   Your own token, kept"
+   echo "                         ONLY in 1Password; 'ghid use' loads it for that"
+   echo "                         shell. Safe beside 'work' (no keychain write)"
    echo "  ghid show              Show this shell's identity (default)"
    echo "  ghid list              List all identities + their accounts"
    echo "  ghid clear             Unbind (back to global ~/.config/gh)"

@@ -49,6 +49,9 @@ test_github_identity() {
         _gh_id_valid_name 'a?b'         && exit 1
         _gh_id_valid_name 'café'        && exit 1
         _gh_id_valid_name '.hidden'     || exit 1   ## leading dot (not bare '.') is allowed
+        _gh_id_valid_name '--help'      && exit 1   ## a flag, not a name (2026-12-02)
+        _gh_id_valid_name '-x'          && exit 1
+        _gh_id_valid_name 'a-b'         || exit 1   ## an inner dash is still fine
         exit 0
     "; then
         pass_test "ghid name validation rejects dot/newline/glob/unicode, accepts safe names"
@@ -614,4 +617,326 @@ test_github_identity() {
     else
         fail_test "'ghid auto' does not degrade cleanly under bash"
     fi
+
+    # ========================================================================
+    # 1Password-backed identities (ghid add --op). Added 2026-12-14.
+    # The trap they close: a second token for the same login, imported the
+    # normal way, overwrote the shared keychain entry and so the `work` login.
+    # Mocks: op read returns a fake token per ref; gh api user maps the token
+    # to a login; gh auth status reads a fake hosts.yml or GH_TOKEN. Every op
+    # call is logged to $OPLOG so tests can prove op was NOT called.
+    # ========================================================================
+    local op_mock='
+source "$TK"
+export GH_ID_HOME="$(mktemp -d)/ids"; mkdir -p "$GH_ID_HOME"
+export OPLOG="$GH_ID_HOME/../oplog"; : > "$OPLOG"
+unset GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR GH_ACTIVE_IDENTITY GH_ID_TOKEN_OWNED
+op() {
+   echo "op $*" >> "$OPLOG"
+   [ "$1" = read ] || return 1
+   case "$2" in
+      op://v/good/credential)  printf "%s\n" tok-good ;;
+      op://v/other/credential) printf "%s\n" tok-other ;;
+      *) return 1 ;;
+   esac
+}
+gh() {
+   if [ "$1" = api ] && [ "$2" = user ]; then
+      case "${GH_TOKEN:-}" in
+         tok-good)  echo Mark-Hubers_alvaria ;;
+         tok-other) echo someone-else ;;
+         *) return 1 ;;
+      esac
+      return 0
+   fi
+   if [ "$1" = auth ] && [ "$2" = status ]; then
+      if [ -n "${GH_TOKEN:-}" ]; then
+         echo "  ✓ Logged in to github.com account FROM-GH-TOKEN (GH_TOKEN)"; echo "  - Active account: true"; return 0
+      fi
+      if [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+         echo "  ✓ Logged in to github.com account $(cat "$GH_CONFIG_DIR/hosts.yml") (keyring)"; echo "  - Active account: true"; return 0
+      fi
+      return 1
+   fi
+   return 1
+}
+## A normal keychain-style "work" identity for the switch tests
+mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.yml"
+'
+    local sh ok
+
+    ## --- add: binds GH_TOKEN, writes only the reference, no token anywhere on disk ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            [ "$GH_TOKEN" = tok-good ] || exit 2
+            [ -n "$GH_ID_TOKEN_OWNED" ] || exit 3     ## a checksum of the token, not the token
+            [ "$GH_ID_TOKEN_OWNED" != tok-good ] || exit 3
+            [ "$GH_ACTIVE_IDENTITY" = work-pat ] || exit 4
+            d="$GH_ID_HOME/work-pat"
+            [ "$(cat "$d/op-ref")" = op://v/good/credential ] || exit 5
+            [ "$(cat "$d/expect")" = Mark-Hubers_alvaria ] || exit 6
+            [ ! -e "$d/hosts.yml" ] || exit 7
+            grep -rq tok-good "$GH_ID_HOME" && exit 8
+            p=$(stat -f "%Lp" "$d/op-ref" 2>/dev/null || stat -c "%a" "$d/op-ref")
+            [ "$p" = 600 ] || exit 9
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid add --op binds GH_TOKEN; only op-ref + expect on disk (600), no token, no hosts.yml (zsh+bash)" \
+             || fail_test "ghid add --op did not bind cleanly or left a token on disk"
+
+    ## --- add: token for the WRONG account is refused, nothing kept, binding unchanged ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid use work >/dev/null 2>&1
+            ghid add x --op op://v/other/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 1
+            [ ! -e "$GH_ID_HOME/x" ] || exit 2
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 3
+            [ -z "${GH_TOKEN:-}" ] || exit 4
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid add refuses a token for the wrong account (dir removed, binding unchanged) (zsh+bash)" \
+             || fail_test "ghid add kept a wrong-account token or changed the binding"
+
+    ## --- switching: ghid use work / clear drop OUR GH_TOKEN, never a foreign one ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            ghid use work >/dev/null 2>&1 || exit 2
+            [ -z "${GH_TOKEN:-}" ] || exit 3          ## the PAT must not outrank work
+            [ -z "${GH_ID_TOKEN_OWNED:-}" ] || exit 4
+            ghid use work-pat >/dev/null 2>&1 || exit 5
+            [ "$GH_TOKEN" = tok-good ] || exit 6
+            ghid clear >/dev/null 2>&1
+            [ -z "${GH_TOKEN:-}" ] || exit 7
+            ## A GH_TOKEN that ghid did not set. Fixture value, not a secret:
+            ## reuse the op log path, a string that exists only in this test.
+            export GH_TOKEN="$OPLOG"
+            ghid use work >/dev/null 2>&1; ghid clear >/dev/null 2>&1
+            [ "$GH_TOKEN" = "$OPLOG" ] || exit 8
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid use/clear drop the 1Password GH_TOKEN, and leave a foreign GH_TOKEN alone (zsh+bash)" \
+             || fail_test "a 1Password GH_TOKEN survived a switch, or a foreign one was removed"
+
+    ## --- use: a failed 1Password read leaves the old binding exactly as it was ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            ghid use work >/dev/null 2>&1
+            echo op://v/missing/credential > "$GH_ID_HOME/work-pat/op-ref"
+            ghid use work-pat >/dev/null 2>&1 && exit 2
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 3
+            [ -z "${GH_TOKEN:-}" ] || exit 4
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid use: a failed 1Password read leaves the old binding unchanged (zsh+bash)" \
+             || fail_test "a failed 1Password read changed the binding"
+
+    ## --- list: no op call, 1Password row marked, keychain rows ignore this shell's GH_TOKEN ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            : > "$OPLOG"
+            out="$(ghid list 2>&1)" || exit 2
+            [ -s "$OPLOG" ] && exit 3                 ## listing must never call op
+            echo "$out" | grep "work-pat" | grep -q "Mark-Hubers_alvaria \[1Password\]" || exit 4
+            echo "$out" | grep -E "^ +work +" | grep -q "Mark-Hubers_alvaria" || exit 5
+            echo "$out" | grep -q FROM-GH-TOKEN && exit 6   ## the bleed this fixes
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid list marks 1Password rows, never calls op, and GH_TOKEN does not bleed into other rows (zsh+bash)" \
+             || fail_test "ghid list called op, or showed this shell's GH_TOKEN on other identities"
+
+    ## --- guards: add will not take over a gh login; import/login will not touch a 1Password identity ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 1
+            [ ! -e "$GH_ID_HOME/work/op-ref" ] || exit 2
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 3
+            echo tok > "$GH_ID_HOME/../t.txt"
+            ghid import work-pat --token-file "$GH_ID_HOME/../t.txt" --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 4
+            ghid login work-pat >/dev/null 2>&1 && exit 5
+            [ ! -e "$GH_ID_HOME/work-pat/hosts.yml" ] || exit 6
+            ghid add y --op not-a-ref --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 7
+            [ ! -e "$GH_ID_HOME/y" ] || exit 8
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid add refuses a gh-login name and a non-op:// ref; import/login refuse a 1Password identity (zsh+bash)" \
+             || fail_test "a guard between 1Password and keychain identities is missing"
+
+    ## --- auto-bind on cd never calls op (no surprise Touch ID prompt) ---
+    if TK="$source_toolkit_file" zsh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            ghid use work >/dev/null 2>&1
+            : > "$OPLOG"
+            repo="$(mktemp -d)"; echo work-pat > "$repo/.gh-id"; cd "$repo" || exit 2
+            out="$(_gh_id_chpwd_hook 2>&1)"
+            [ -s "$OPLOG" ] && exit 3
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 4
+            echo "$out" | grep -q "ghid use work-pat" || exit 5
+            exit 0
+        ' 2>/dev/null; then
+        pass_test ".gh-id auto-bind does not call op for a 1Password identity; it says how to bind"
+    else
+        fail_test ".gh-id auto-bind called op or bound a 1Password identity"
+    fi
+
+    ## --- a failed import while bound to a 1Password identity puts its token back ---
+    ## (the mock's gh auth login always fails, so the import takes the rollback path)
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            echo tok > "$GH_ID_HOME/../t.txt"
+            ghid import other --token-file "$GH_ID_HOME/../t.txt" --expect someone >/dev/null 2>&1 && exit 2
+            [ "$GH_ACTIVE_IDENTITY" = work-pat ] || exit 3
+            [ "$GH_TOKEN" = tok-good ] || exit 4
+            [ -n "$GH_ID_TOKEN_OWNED" ] || exit 5
+            ghid use work >/dev/null 2>&1               ## the restored marker still works
+            [ -z "${GH_TOKEN:-}" ] || exit 6
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "a failed import while on a 1Password identity restores its token too (zsh+bash)" \
+             || fail_test "a failed import left a 1Password identity bound with no token"
+
+    ## --- the token never shows in set -x output, and tracing comes back after ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            trace="$GH_ID_HOME/../trace"
+            printf "%s\n" tok-good > "$GH_ID_HOME/../stdin-tok"
+            {
+               ## bash: also -T (functrace), which made a RETURN-trap guard
+               ## turn tracing back on halfway (Copilot, 2026-12-14)
+               [ -n "${BASH_VERSION:-}" ] && set -T
+               set -x
+               ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null
+               ghid use work-pat >/dev/null
+               ## the import path too (its old RETURN-trap guard leaked under -T).
+               ## Fed from a file: a traced `printf tok | ...` would leak the
+               ## token from THIS line, not from ghid.
+               ghid import svc --stdin --expect someone < "$GH_ID_HOME/../stdin-tok" >/dev/null
+               : MARKER-STILL-TRACED
+               set +x
+            } 2> "$trace"
+            grep -q tok-good "$trace" && exit 1
+            grep -q MARKER-STILL-TRACED "$trace" || exit 2   ## proves xtrace was on and restored
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "the 1Password token never appears in set -x output; xtrace is restored after (zsh+bash)" \
+             || fail_test "the 1Password token leaked into xtrace, or xtrace was not restored"
+
+    ## --- import from GLOBAL gh while on a 1Password identity copies the global
+    ## login, never the 1Password token (that would overwrite the keychain) ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            seeded="$GH_ID_HOME/../seeded"
+            ## Like the real gh: auth token returns GH_TOKEN first when it is set
+            gh() {
+               if [ "$1" = auth ] && [ "$2" = token ]; then
+                  if [ -n "${GH_TOKEN:-}" ]; then echo "$GH_TOKEN"; else echo global-login-tok; fi
+                  return 0
+               fi
+               if [ "$1" = auth ] && [ "$2" = login ]; then cat > "$seeded"; return 1; fi
+               return 1
+            }
+            ghid import other >/dev/null 2>&1
+            [ "$(cat "$seeded")" = global-login-tok ] || exit 2
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid import (global) never seeds the bound 1Password token into the keychain (zsh+bash)" \
+             || fail_test "ghid import copied the 1Password GH_TOKEN instead of the global login"
+
+    ## --- a GH_TOKEN exported OVER ours after the bind is someone else's: keep it ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            export GH_TOKEN="$OPLOG"                   ## fixture, not a secret
+            ghid clear >/dev/null 2>&1
+            [ "$GH_TOKEN" = "$OPLOG" ] || exit 2
+            [ -z "${GH_ID_TOKEN_OWNED:-}" ] || exit 3  ## our marker is gone with our binding
+            ghid use work >/dev/null 2>&1
+            [ "$GH_TOKEN" = "$OPLOG" ] || exit 4
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "a GH_TOKEN exported over the 1Password one after the bind is left alone by clear/use (zsh+bash)" \
+             || fail_test "ghid removed a GH_TOKEN it did not set"
+
+    ## --- a bind that fails AFTER the token check keeps the old token with the old binding ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            mkdir -p "$GH_ID_HOME/pat2"
+            echo op://v/good/credential > "$GH_ID_HOME/pat2/op-ref"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/pat2/expect"
+            mkdir() { return 1; }                      ## the dir step fails
+            ghid use pat2 >/dev/null 2>&1 && exit 2
+            unset -f mkdir
+            [ "$GH_ACTIVE_IDENTITY" = work-pat ] || exit 3
+            [ "$GH_TOKEN" = tok-good ] || exit 4
+            [ -n "${GH_ID_TOKEN_OWNED:-}" ] || exit 5
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "a bind that fails after the token check keeps the old token and binding (zsh+bash)" \
+             || fail_test "a failed bind lost the old token while saying the shell was unchanged"
+
+    ## --- re-add with a new ref: a failed write rolls back, old ref kept (Grok, 2026-12-14) ---
+    ## A locked expect file (chflags uchg on macOS) makes the second write fail
+    ## after op-ref is already rewritten.
+    if command -v chflags >/dev/null 2>&1; then
+        ok=1
+        for sh in zsh bash; do
+            TK="$source_toolkit_file" $sh -c "$op_mock"'
+                ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+                f="$GH_ID_HOME/work-pat/expect"
+                chflags uchg "$f" || exit 2
+                ghid add work-pat --op op://v/other/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1; rc=$?
+                chflags nouchg "$f"
+                [ "$rc" -ne 0 ] || exit 3
+                [ "$(cat "$GH_ID_HOME/work-pat/op-ref")" = op://v/good/credential ] || exit 4
+                [ "$GH_TOKEN" = tok-good ] || exit 5
+                exit 0
+            ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+        done
+        (( ok )) && pass_test "ghid add: a failed write on update rolls back to the old ref (zsh+bash)" \
+                 || fail_test "ghid add left a half-written identity after a failed write"
+    else
+        skip_test "ghid add write-failure rollback (needs chflags, macOS)"
+    fi
+
+    ## --- a flag with no value returns, it does not spin forever (was a real hang) ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" perl -e 'alarm 5; exec @ARGV' $sh -c "$op_mock"'
+            ghid import x --expect      >/dev/null 2>&1 && exit 1
+            ghid import x --token-file  >/dev/null 2>&1 && exit 2
+            ghid login x --scopes       >/dev/null 2>&1 && exit 3
+            ghid add x --op             >/dev/null 2>&1 && exit 4
+            ghid add x --op op://v/good/credential --expect >/dev/null 2>&1 && exit 5
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?, 142 = killed by the 5s alarm)"; }
+    done
+    (( ok )) && pass_test "a flag with no value fails fast in import/login/add, no hang (zsh+bash)" \
+             || fail_test "a flag with no value hangs or is accepted"
 }

@@ -227,6 +227,7 @@ ghid push off        # back to your default git credential helper
 | `ghid import <name> [account]` | Seed an identity from a token already in your global `gh` (no browser) |
 | `ghid import <name> --token-file F --expect <login>` | Seed from a **PAT you hold** for an account NOT in global `gh` (service accounts). No browser |
 | `ghid import <name> --stdin --expect <login>` | Same, token piped in. `--expect` is **required** on both PAT forms |
+| `ghid add <name> --op "op://…" --expect <login>` | **Your own token, kept only in 1Password** (added 2026-12-14). `ghid use <name>` runs `op read`, checks the token's login, and sets `GH_TOKEN` for that shell only. Nothing on disk, nothing in the keychain, so it sits safely beside `work` for the same account. For API calls that refuse the gh login (e.g. adding repos to a GitHub App install). Switching away or `ghid clear` drops the token |
 | `ghid show` | Show this shell's identity + resolved account (default subcommand) |
 | `ghid list` | List all identities and their logged-in accounts |
 | `ghid clear` | Unbind — revert this shell to global `~/.config/gh` (also turns push routing off) |
