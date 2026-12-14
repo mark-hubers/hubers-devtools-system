@@ -19,10 +19,29 @@ source "$DEVTOOLS_DIR/lib/test-utils.sh"
 # Load Test Modules
 # ============================================================================
 
+## A module that does not parse used to fail silently: source returned 126,
+## its test_* function never existed, the call said "command not found", and
+## the summary read "Passed: 0, Failed: 0" as green (2026-12-14, a stray
+## apostrophe in 11-github-identity.sh). A load failure is now a failed test.
 load_test_modules() {
+    local test_file
     for test_file in "$SCRIPT_DIR/tests.d"/*.sh; do
-        [[ -f "$test_file" ]] && source "$test_file"
+        [[ -f "$test_file" ]] || continue
+        if ! source "$test_file"; then
+            fail_test "test module ${test_file:t} failed to load (parse error?). Its tests did NOT run"
+        fi
     done
+}
+
+## Call a test function, or fail loudly if it does not exist (a module that
+## failed to load, or a renamed function). Never "command not found" and on.
+run_test_fn() {
+    local fn="$1"
+    if (( $+functions[$fn] )); then
+        "$fn"
+    else
+        fail_test "test function $fn is not defined. Its tests did NOT run"
+    fi
 }
 
 # ============================================================================
@@ -36,22 +55,15 @@ run_all_tests() {
     load_test_modules
 
     # Run each test function in order
-    test_path
-    test_aliases
-    test_core_tools
-    test_favorites
-    test_plugins
-    test_config
-    test_asdf
-    test_functions
-    test_github_toolkit
-    test_github_identity
-    test_github_properties_rulesets
-    test_bookmarks
-    test_aws_identity
-    test_awsid_mint
-    test_zshenv
-    test_github_toolkit_integration
+    local fn
+    for fn in test_path test_aliases test_core_tools test_favorites \
+              test_plugins test_config test_asdf test_conflicts test_functions \
+              test_github_toolkit test_github_identity \
+              test_github_properties_rulesets test_bookmarks \
+              test_aws_identity test_awsid_mint test_zshenv \
+              test_github_toolkit_integration; do
+        run_test_fn "$fn"
+    done
 
     # Print summary and exit with appropriate code
     print_test_summary
@@ -106,6 +118,9 @@ run_single_test() {
         bookmarks|bm)
             test_bookmarks
             ;;
+        conflicts|alias-conflicts)
+            test_conflicts
+            ;;
         aws-identity|awsid)
             test_aws_identity
             ;;
@@ -132,6 +147,7 @@ run_single_test() {
             echo "  functions   - Modular functions (.d directories)"
             echo "  properties  - ghprop / ghruleset / ghaudit fronting (offline)"
             echo "  bookmarks   - bm save/jump/tag/scope/remote/migration (offline, temp file)"
+            echo "  conflicts   - alias/function clashes, cross-file alias overrides (installed files)"
             echo "  github      - GitHub CLI toolkit"
             echo "  github-live - GitHub toolkit live integration checks (opt-in)"
             echo ""

@@ -206,6 +206,14 @@ print_test_summary() {
 
     local total=$((TEST_PASSED + TEST_FAILED))
 
+    ## A gate that ran nothing is a failed gate, never "all 0 passed".
+    ## Skips do not count as runs: an all-skip run ran nothing either.
+    if [[ $total -eq 0 ]]; then
+        echo -e "  ${RED}${BOLD}✗ Ran 0 tests (${TEST_SKIPPED} skipped). Nothing was checked, so this is a FAIL${RESET}"
+        echo ""
+        return 1
+    fi
+
     if [[ $TEST_FAILED -eq 0 ]]; then
         echo -e "  ${GREEN}${BOLD}✓ All $total tests passed!${RESET}"
         echo ""

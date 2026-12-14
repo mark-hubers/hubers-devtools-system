@@ -51,7 +51,10 @@ _find_alias_function_conflicts() {
     printf '%s\n' "${conflicts[@]}" | sort -u
 }
 
-# Check for duplicate alias definitions
+# Check for an alias defined in TWO OR MORE different files (one silently
+# overrides the other, by load order). A repeat inside ONE file is an if/else
+# (eza or ls, rg or grep), and only one branch ever runs: on 2026-12-14 all 10
+# "duplicates" this used to report were exactly that. So: unique per file first.
 _find_duplicate_aliases() {
     local files=(
         "$HOME/.zshrc"
@@ -59,13 +62,11 @@ _find_duplicate_aliases() {
         "$HOME/.zsh"/*.zsh(N)
         "$HOME/.zsh/extensions.d"/*.zsh(N)
     )
-
-    local all_aliases=""
+    local f
     for f in "${files[@]}"; do
-        [[ -f "$f" ]] && all_aliases+=$(grep -oE "^\s*alias\s+[a-zA-Z0-9_-]+=" "$f" 2>/dev/null | sed 's/.*alias\s*//' | sed 's/=//')$'\n'
-    done
-
-    echo "$all_aliases" | sort | uniq -d
+        [[ -f "$f" ]] || continue
+        grep -oE "^\s*alias\s+[a-zA-Z0-9_-]+=" "$f" 2>/dev/null | sed 's/.*alias\s*//' | sed 's/=//' | sort -u
+    done | sort | uniq -d
 }
 
 test_conflicts() {
@@ -73,13 +74,15 @@ test_conflicts() {
 
     local conflicts
     local duplicates
-    local has_conflicts=0
+
+    ## These used warn_test, which never existed: every "warning" was a
+    ## "command not found" and the module could not fail. It also was not in
+    ## any run list, so it never ran (both found 2026-12-14). Now fail_test.
 
     # Check for alias/function name conflicts
     conflicts=$(_find_alias_function_conflicts)
     if [[ -n "$conflicts" ]]; then
-        has_conflicts=1
-        warn_test "Alias/function name conflicts detected!"
+        fail_test "Alias/function name conflicts detected (a re-source of .zshrc hits a parse error)"
         echo "  These names are defined as BOTH alias and function:"
         echo "$conflicts" | while read name; do
             [[ -n "$name" ]] && echo "    - $name"
@@ -94,23 +97,22 @@ test_conflicts() {
     # Check for duplicate alias definitions
     duplicates=$(_find_duplicate_aliases)
     if [[ -n "$duplicates" ]]; then
-        has_conflicts=1
-        warn_test "Duplicate alias definitions detected!"
-        echo "  These aliases are defined multiple times:"
+        fail_test "Same alias defined in more than one file (one silently overrides the other)"
+        echo "  These aliases are defined in more than one file:"
         echo "$duplicates" | while read name; do
             [[ -n "$name" ]] && echo "    - $name"
         done
         echo ""
         echo "  Tip: Use 'grep -r \"alias $name=\" ~/.zsh/' to find duplicates"
     else
-        pass_test "No duplicate alias definitions"
+        pass_test "No alias defined in more than one file"
     fi
 
     # Quick syntax check on key config files
     local syntax_errors=0
     for f in "$HOME/.zsh/functions.d"/_devtools_*.zsh(N); do
         if ! zsh -n "$f" 2>/dev/null; then
-            warn_test "Syntax error in: $f"
+            fail_test "Syntax error in: $f"
             syntax_errors=1
         fi
     done
@@ -118,8 +120,6 @@ test_conflicts() {
     if [[ $syntax_errors -eq 0 ]]; then
         pass_test "All _devtools_ files pass syntax check"
     fi
-
-    return $has_conflicts
 }
 
 # Standalone validation function (can be called directly)
