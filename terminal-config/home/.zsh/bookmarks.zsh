@@ -74,9 +74,19 @@ zmodload zsh/system 2>/dev/null
 # Internals
 # ============================================================================
 
-# -- Short lowercase hostname, the key used for per-machine scope
+# -- Short lowercase hostname, the key used for per-machine scope.
+# -- macOS renames a Mac to "<name>-2" on its own when Bonjour sees a name
+# -- clash; on 2026-12-14 the Studio became marks-mac-studio-2 and bm ssh'd
+# -- to itself. Fold a "-N" suffix back, but only onto a known Mac, and never
+# -- when the full name is a known Mac in its own right (build and build-2).
 _bm_host() {
-   command hostname -s 2>/dev/null | command tr '[:upper:]' '[:lower:]'
+   local h base
+   h="$(command hostname -s 2>/dev/null | command tr '[:upper:]' '[:lower:]')"
+   base="${h%-<->}"
+   if [[ "$base" != "$h" && -z "${BM_HOST_LABELS[$h]:-}" && -n "${BM_HOST_LABELS[$base]:-}" ]]; then
+      h="$base"
+   fi
+   echo "$h"
 }
 
 # -- Mark's machines: short label for display, and the ssh alias that reaches

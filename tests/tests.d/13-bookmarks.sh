@@ -203,4 +203,31 @@ test_bookmarks() {
     else
         fail_test "rewrite changed the file mode or left a temp file"
     fi
+
+    ## --- _bm_host folds a macOS "-N" rename back onto a known Mac (2026-12-14) ---
+    ## The real _bm_host (no prelude stub). A fake `hostname` first on PATH,
+    ## because the code calls `command hostname`, which skips shell functions.
+    local stubdir
+    stubdir="$(mktemp -d)"
+    local ok=1 pair fake want got
+    for pair in "Marks-Mac-Studio-2:marks-mac-studio" "marks-mac-studio:marks-mac-studio" \
+                "marks-macbook-pro-3:marks-macbook-pro" "some-box-2:some-box-2" \
+                "marks-mac-studio-x:marks-mac-studio-x" "build-2:build-2"; do
+        fake="${pair%%:*}"; want="${pair#*:}"
+        printf '#!/bin/sh\necho %s\n' "$fake" > "$stubdir/hostname"; chmod +x "$stubdir/hostname"
+        ## build and build-2 are BOTH known here: build-2 must stay build-2
+        got="$(PATH="$stubdir:$PATH" zsh -fc "
+            typeset -gA BM_HOST_LABELS BM_HOST_SSH
+            BM_HOST_LABELS=(marks-mac-studio studio marks-macbook-pro mbp build b1 build-2 b2)
+            BM_HOST_SSH=(marks-mac-studio studio marks-macbook-pro macbook build b1 build-2 b2)
+            BOOKMARKS_FILE=\"$stubdir/bm.txt\" source \"$src\" > /dev/null 2>&1
+            _bm_host")"
+        [[ "$got" == "$want" ]] || { ok=0; echo "    $fake -> $got (want $want)"; }
+    done
+    rm -rf "$stubdir"
+    if (( ok )); then
+        pass_test "_bm_host folds a macOS '-N' rename onto a known Mac only; a registered '-N' name stays itself"
+    else
+        fail_test "_bm_host host folding is wrong"
+    fi
 }
