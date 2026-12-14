@@ -2,6 +2,39 @@
 
 ---
 
+## 2026-09-21/22 - awsid design review (5 reviewers), and the SCRM access-roles plan
+
+Session c978c73d, 2h 56m, save point #1. Ran alongside the session that wrote the 09-22 entry below; that one committed the awsid `-ro` fix and installed on the work Mac.
+
+### Design review: "world-class? rewrite in Go? or keep?"
+Same files to Rondo (Gemini, GPT, Grok), Cursor (Opus) and Copilot (GPT), design questions only. Reports: `reports/cursor-reviews/review-20260921-144746.md`, `~/.claude/data/tool-outputs/copilot/2026-09/20260921-144746-hubers-devtools-system-.md`, Rondo inline.
+
+| Reviewer | Rewrite? | Score | Gap they put first |
+|---|---|---|---|
+| GPT | Go core + shim, 1,200-1,700 lines, 8-12 days | 6.5 | credential isolation; a rewrite is for maintainability, "not stronger enforcement" |
+| Gemini | Go core, ~600 lines, 2-3 days | 7 | AI-scoped `AWS_CONFIG_FILE`; static keys to Keychain |
+| Grok | keep shell | 8 | per-call temp creds, audit log (shallow: called aws-vault irrelevant with 30 static keys stated) |
+| Cursor | **Python core** + 8-line shim, 500-700 lines, 1.5-3 days | 7 | isolation = two env vars: `AWS_CONFIG_FILE` to an ro-only file AND `AWS_SHARED_CREDENTIALS_FILE=/dev/null`; corrected my premise: the core should print the resolved profile, the shim assigns after a `case` glob, no `export` text, no eval |
+| Copilot | Go core + shim | 6 | two competing binders (`awsuse` still exports before verifying); role verified by name category, not exact role |
+
+All five put **credential isolation** first and the language question second. Claude's recommendation, recorded here and owed to Mark: do not rewrite now. Build the isolation (`awsid mint` + AI-only config/credentials files + the guard installed) first; that is what changes the security story. If a refactor comes, Cursor's C (Python core, since the guard and the SSO client are already Python) is the one that pays; Go buys startup time nobody can perceive here.
+
+### SCRM access roles (the isolation, started)
+- Mark's idea: mint one-hour read-only credentials for the AI from his admin access, like the GitHub broker's scoped tokens. In AWS that is a session policy or, cleaner, roles assumed from one hub key. Static-key accounts can do `get-federation-token --policy` with no new role; SSO accounts cannot (their roles trust only Identity Center), so roles it is.
+- Inventory (read-only, all recorded with output): 4 static-key profiles were 2 keys (`0188_hubers` = `work-aws-scrm`; `606721501982_hubers` = `work-aws-vox`), scrm-it key Aug 2026, vox key May 2025. `scrm-readonly-ops` exists in both, trusts Mark only. `scrm_admin` trusts the account root. Hub user carries AdministratorAccess directly.
+- Task record created: `~/hubers_ai_tasks/alvaria/aws/aws_access_roles/` (CLAUDE.md, SESSION-LOG.md with real output, findings.md, `iam/trust-scrm-it.json`, `iam/trust-vox.json`, `iam/commands.md`). Three rows in `alvaria/TODO.md`.
+- Decisions, Mark's: names `scrm-aws-access-ro` / `-rw`, presented as the SCRM team's roles (`team=scrm` tags, no person, no `ai-`); **plain `aws iam` commands, not CloudFormation and not Terraform** (a template was drafted, validated, then deleted the same day); `rw` = AdministratorAccess; 1 hour max; vox trusts the scrm-it hub user cross-account so the vox key can retire; old roles and keys stay until the new ones have been used; the AI never assumes `rw`.
+- Trust policies: JSON checked, IAM Access Analyzer 0 findings. Per the parallel session's record (not re-verified here): roles now exist in both accounts, profiles set, `awsid check` green on all four rows on both Macs.
+
+### What's Next
+- [ ] `awsid mint <handle>`: assume `scrm-aws-access-ro` for 1 h, write to an AI-only credentials file; Claude Code gets `AWS_CONFIG_FILE` + `AWS_SHARED_CREDENTIALS_FILE=/dev/null`.
+- [ ] Install the guard hook (needs Mark's Caliber unlock of `~/.claude/hooks/`).
+- [ ] Names for the 8 unnamed SSO accounts (`awsid sso` prints the lines).
+- [ ] Later, one-way: strip AdministratorAccess off the hub user, retire the vox key.
+- [ ] Reviewers' smaller points still open: `awsuse` as a second binder (deprecate or route through awsid), exact-role verification per handle, `--json` output, audit line per bind.
+
+---
+
 ## 2026-09-22 - awsid reads `-ro` role names; installer ships the private handles dir
 
 ### What We Did
@@ -14,6 +47,11 @@
 
 ### Why
 The work Mac already runs this repo (January commit) but never had `awsid`, because `aws-identity.zsh` was untracked. After this commit, `git pull` + `./setup.sh` on that Mac installs the mechanism and leaves a handles template to fill; the four `aws configure set` profiles and the hub key stay per machine.
+
+### Work Mac install, same day (over ssh from the Studio)
+- The clone there had no merge base with origin: it was the original ten-commit repo from before this one was rebuilt, so `pull` could never work. Kept as `hubers-devtools-system.fossil-jan2026`, fresh clone, `INSTALL.sh --yes`. awsid and ghid defined once in a fresh shell; handles template created.
+- Its old `~/.zshrc` was monolithic with no preserve marker, so the installer's "N lines will NOT survive" warning was real: ~40 work-only functions and aliases went undefined. Carried over by name into `~/.zsh/local/work-mac-legacy.zsh`, sourced from `~/.zshrc_local`. Two things for the repo to learn from: (1) the old `ssh()` wrapper carried a guard so non-interactive shells emit no iTerm escape codes, and the current toolkits do not have that guard; (2) an install over a monolithic `.zshrc` should offer to carry unknown definitions into `~/.zshrc_local` instead of only warning.
+- Installer trap, mine: `git pull | tail && ./INSTALL.sh` runs the installer even when the pull fails, because the pipe's exit is tail's. Restored `.zshrc` from the installer's own backup before the real run.
 
 ## 2026-09-20 - awsid moves into the repo, bash-safe, split from the private handles
 
