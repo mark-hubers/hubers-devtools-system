@@ -167,11 +167,20 @@ _gh_id_use_quiet() {
 ## the gh login and need that classic token, so both must live side by side.
 ##
 ## Files in the identity dir (no secrets): op-ref = the op:// reference,
-## expect = the GitHub login the token must belong to.
+## expect = the GitHub login the token must belong to, op-account = which
+## 1Password account holds it (only when there is more than one; an op://
+## reference does not name the account, and op picks one on its own).
 
 ## True if identity dir $1 is 1Password-backed
 _gh_id_is_op() {
    [[ -f "${1:-}/op-ref" ]]
+}
+
+## True if identity dir $1 has BOTH ways in: a gh (SSO) login and a 1Password
+## token for the same account. `ghid use NAME` takes the login (no Touch ID);
+## `ghid use NAME --token` takes the token. Mark, 2026-12-14: test both ways.
+_gh_id_has_both() {
+   [[ -f "${1:-}/op-ref" && -f "${1:-}/hosts.yml" ]]
 }
 
 ## Echo the first line of a small file (empty if missing)
@@ -236,10 +245,11 @@ _gh_id_op_bind() {
 }
 _gh_id_op_bind_impl() {
    local name="${1:-}"
-   local dir ref expect tok login
+   local dir ref expect account tok login errf operr
    dir="$(_gh_id_dir "$name")"
    ref="$(_gh_id_read_line "$dir/op-ref")"
    expect="$(_gh_id_read_line "$dir/expect")"
+   account="$(_gh_id_read_line "$dir/op-account")"
    if [[ -z "$ref" || -z "$expect" ]]; then
       echo "✗ Identity '$name' is missing op-ref or expect in $dir" >&2
       return 1
@@ -248,15 +258,34 @@ _gh_id_op_bind_impl() {
       echo "✗ 1Password CLI 'op' not found (brew install 1password-cli)" >&2
       return 1
    fi
-   echo "🔑 Reading the token from 1Password. It may ask for Touch ID." >&2
-   tok="$(op read "$ref" 2>/dev/null | tr -d '\r\n')"
+   echo "🔑 Reading the token from 1Password${account:+ ($account)}. It may ask for Touch ID." >&2
+   ## op's error goes to a file, never to the screen with the token: an error
+   ## names the reference and the reason, never the secret.
+   errf="$(mktemp "${TMPDIR:-/tmp}/ghid-op.XXXXXX")" || return 1
+   if [[ -n "$account" ]]; then
+      tok="$(op read "$ref" --account "$account" 2>"$errf" | tr -d '\r\n')"
+   else
+      tok="$(op read "$ref" 2>"$errf" | tr -d '\r\n')"
+   fi
+   operr="$(head -c 300 "$errf" 2>/dev/null)"; rm -f "$errf"
    if [[ -z "$tok" ]]; then
-      echo "✗ 1Password returned nothing for: $ref" >&2
-      echo "  Check it by hand:  op read \"$ref\" >/dev/null && echo ok" >&2
+      echo "✗ 1Password returned nothing for: $ref${account:+ (account $account)}" >&2
+      [[ -n "$operr" ]] && echo "  1Password said: $operr" >&2
+      if [[ -z "$account" ]]; then
+         echo "  More than one 1Password account? Name the one that holds it:" >&2
+         echo "    ghid add $name --op \"$ref\" --op-account <account> --expect $expect" >&2
+         echo "  Accounts:  op account list" >&2
+      fi
       return 1
    fi
    ## A token for the wrong account still authenticates. Check the owner.
-   login="$(unset GITHUB_TOKEN; GH_TOKEN="$tok" gh api user --jq .login 2>/dev/null)"
+   ## On a refused token gh prints GitHub's error JSON to stdout: never treat that as a login.
+   login="$(unset GITHUB_TOKEN; GH_TOKEN="$tok" gh api user --jq .login 2>/dev/null)" || login=""
+   if [[ -z "$login" ]]; then
+      echo "✗ GitHub refused the token from 1Password (bad, expired or revoked). Expected '$expect'" >&2
+      echo "  Is that field a GitHub token (ghp_... or github_pat_...)? A password does not work." >&2
+      return 1
+   fi
    if [[ "$login" != "$expect" ]]; then
       echo "✗ The 1Password token logs in as '${login:-nobody (expired or revoked?)}', expected '$expect'" >&2
       return 1
@@ -311,7 +340,8 @@ _gh_id_chpwd_hook() {
       return 0
    fi
    ## A cd must never pop up a 1Password / Touch ID prompt. Ask instead.
-   if _gh_id_is_op "$(_gh_id_dir "$marker")"; then
+   ## An identity with both ways binds its login quietly, like any login.
+   if _gh_id_is_op "$(_gh_id_dir "$marker")" && ! _gh_id_has_both "$(_gh_id_dir "$marker")"; then
       echo "🔐 ghid: .gh-id wants '$marker' (a 1Password identity). Bind it with: ghid use $marker"
       return 0
    fi
@@ -337,10 +367,20 @@ ghid() {
 
    case "$subcmd" in
       use)
-         local name="${1:-}"
+         local name="" way=""
+         while [[ $# -gt 0 ]]; do
+            case "$1" in
+               --token) way=token; shift ;;
+               --sso)   way=sso;   shift ;;
+               -*)      echo "✗ Unknown option: $1 (use --token or --sso)"; return 1 ;;
+               *)       [[ -z "$name" ]] && name="$1"; shift ;;
+            esac
+         done
          if [[ -z "$name" ]]; then
-            echo "Usage: ghid use <name>"
+            echo "Usage: ghid use <name> [--token | --sso]"
             echo "  Binds THIS shell to an isolated gh identity."
+            echo "  An identity with both ways in: no option or --sso = its gh (SSO) login,"
+            echo "  --token = its token from 1Password (Touch ID)."
             return 1
          fi
          if ! _gh_id_valid_name "$name"; then
@@ -348,7 +388,19 @@ ghid() {
             echo "  Allowed: letters, digits, dot, underscore, hyphen (no '..')"
             return 1
          fi
-         if _gh_id_is_op "$(_gh_id_dir "$name")"; then
+         local udir; udir="$(_gh_id_dir "$name")"
+         if [[ "$way" == token ]] && ! _gh_id_is_op "$udir"; then
+            echo "✗ '$name' has no 1Password token. Add one: ghid add $name --op \"op://…\" --expect <gh-login>"
+            echo "  This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
+            return 1
+         fi
+         if [[ "$way" == sso && ! -f "$udir/hosts.yml" ]]; then
+            echo "✗ '$name' has no gh (SSO) login. Log in: ghid login $name"
+            echo "  This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
+            return 1
+         fi
+         ## The token is used when asked for, or when it is the only way in.
+         if [[ "$way" == token ]] || { [[ -z "$way" ]] && _gh_id_is_op "$udir" && ! _gh_id_has_both "$udir"; }; then
             if ! _gh_id_op_bind "$name"; then
                echo "✗ Not bound. This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
                return 1
@@ -360,7 +412,10 @@ ghid() {
          _gh_id_use_quiet "$name" || { echo "✗ Could not bind identity '$name'"; return 1; }
          local acct
          acct="$(_gh_id_account_in_dir "$GH_CONFIG_DIR")"
-         if [[ -n "$acct" ]]; then
+         if [[ -n "$acct" ]] && _gh_id_has_both "$udir"; then
+            echo "✓ This shell → identity '$name' (github.com: $acct, SSO login)"
+            echo "  Its token from 1Password instead: ghid use $name --token"
+         elif [[ -n "$acct" ]]; then
             echo "✓ This shell → identity '$name' (github.com: $acct)"
          else
             echo "✓ This shell → identity '$name' (not logged in yet)"
@@ -577,18 +632,22 @@ ghid() {
          ## 1Password-backed identity: your own token, kept only in 1Password.
          local name="${1:-}"
          [[ $# -gt 0 ]] && shift
-         local ref="" expect=""
+         local ref="" expect="" account=""
          while [[ $# -gt 0 ]]; do
             case "$1" in
-               --op|--expect)
+               --op|--expect|--op-account)
                   [[ $# -ge 2 ]] || { echo "✗ $1 needs a value"; return 1; }
-                  if [[ "$1" == --op ]]; then ref="$2"; else expect="$2"; fi
+                  case "$1" in
+                     --op)         ref="$2" ;;
+                     --expect)     expect="$2" ;;
+                     --op-account) account="$2" ;;
+                  esac
                   shift 2 ;;
                *) echo "✗ Unknown argument: $1"; return 1 ;;
             esac
          done
          if [[ -z "$name" || -z "$ref" || -z "$expect" ]]; then
-            echo "Usage: ghid add <name> --op \"op://<vault>/<item>/<field>\" --expect <gh-login>"
+            echo "Usage: ghid add <name> --op \"op://<vault>/<item>/<field>\" [--op-account <account>] --expect <gh-login>"
             echo ""
             echo "  An identity whose token lives ONLY in 1Password. 'ghid use <name>'"
             echo "  reads it with 'op read' and sets GH_TOKEN for that shell only."
@@ -596,8 +655,10 @@ ghid() {
             echo "  normal login for the same account (e.g. your 'work' login)."
             echo "  For API calls that refuse the gh login and need your own token."
             echo "  --expect is required: a token for the wrong account still logs in."
+            echo "  --op-account names the 1Password account when you have more than one"
+            echo "  (op account list). An op:// reference does not say which account."
             echo ""
-            echo "  e.g. ghid add work-pat --op \"op://<vault>/<item>/credential\" --expect Mark-Hubers_alvaria"
+            echo "  e.g. ghid add work-pat --op \"op://<vault>/<item>/credential\" --op-account my.1password.com --expect Mark-Hubers_alvaria"
             return 1
          fi
          _gh_id_valid_name "$name" || { echo "✗ Invalid identity name: '$name'"; return 1; }
@@ -605,16 +666,27 @@ ghid() {
             echo "✗ --op must be a 1Password reference starting with op://"
             return 1
          fi
-         local dir existed=0 old_ref="" old_expect=""
+         if [[ "$account" == *$'\n'* || "$account" == -* ]]; then
+            echo "✗ --op-account must be one 1Password account, e.g. my.1password.com"
+            return 1
+         fi
+         local dir existed=0 old_ref="" old_expect="" old_account=""
          dir="$(_gh_id_dir "$name")"
          if [[ -d "$dir" ]]; then
             if _gh_id_is_op "$dir"; then
                existed=1
                old_ref="$(_gh_id_read_line "$dir/op-ref")"
                old_expect="$(_gh_id_read_line "$dir/expect")"
+               old_account="$(_gh_id_read_line "$dir/op-account")"
             elif [[ -f "$dir/hosts.yml" ]]; then
-               echo "✗ '$name' already holds a gh login. Pick a new name, e.g. ${name}-pat"
-               return 1
+               ## A gh (SSO) login is already here. The token becomes its second way in,
+               ## but only for the SAME account: one name, one account, two ways.
+               local have; have="$(_gh_id_account_in_dir "$dir")"
+               if [[ "$have" != "$expect" ]]; then
+                  echo "✗ '$name' is logged in as '${have:-unknown}', not '$expect'. A token is added only for the same account."
+                  return 1
+               fi
+               existed=1   ## keep the login; on failure only the token files go
             else
                existed=1   ## empty dir from a bare 'ghid use': fine to fill
             fi
@@ -626,17 +698,23 @@ ghid() {
          ## next `ghid use` bind the new item unchecked (Grok, 2026-12-14,
          ## reproduced with a locked expect file).
          local wrote=1
+         ## op-account is written or removed with the other two, so an update
+         ## without --op-account does not keep reading from the old account.
          ( umask 077
            printf '%s\n' "$ref"    > "$dir/op-ref" &&
-           printf '%s\n' "$expect" > "$dir/expect" ) 2>/dev/null || wrote=0
+           printf '%s\n' "$expect" > "$dir/expect" &&
+           if [[ -n "$account" ]]; then printf '%s\n' "$account" > "$dir/op-account"
+           else rm -f "$dir/op-account"; fi ) 2>/dev/null || wrote=0
          if [[ "$wrote" != 1 ]] || ! _gh_id_op_bind "$name"; then
             [[ "$wrote" != 1 ]] && echo "✗ Could not write the identity files in $dir"
             if [[ -n "$old_ref" ]]; then
                ( umask 077
                  printf '%s\n' "$old_ref"    > "$dir/op-ref"
-                 printf '%s\n' "$old_expect" > "$dir/expect" )
+                 printf '%s\n' "$old_expect" > "$dir/expect"
+                 if [[ -n "$old_account" ]]; then printf '%s\n' "$old_account" > "$dir/op-account"
+                 else rm -f "$dir/op-account"; fi )
             elif (( existed )); then
-               rm -f "$dir/op-ref" "$dir/expect"
+               rm -f "$dir/op-ref" "$dir/expect" "$dir/op-account"
             else
                rm -rf "$dir"
             fi
@@ -644,7 +722,11 @@ ghid() {
             return 1
          fi
          echo "✓ Identity '$name' added (github.com: $expect, token from 1Password). This shell is now bound to it."
-         echo "  No token was written to disk or the keychain. Other shells: ghid use $name"
+         if _gh_id_has_both "$dir"; then
+            echo "  Two ways in now: ghid use $name (SSO login)  or  ghid use $name --token"
+         else
+            echo "  No token was written to disk or the keychain. Other shells: ghid use $name"
+         fi
          ;;
 
       show|"")
@@ -665,6 +747,8 @@ ghid() {
             if _gh_id_is_op "$cfg"; then
                if _gh_id_token_owned; then
                   _gh_kv "Token" "1Password → GH_TOKEN (this shell only)"
+               elif _gh_id_has_both "$cfg"; then
+                  _gh_kv "Using" "SSO login (token instead: ghid use $name --token)"
                else
                   _gh_kv "Token" "⚠ not loaded in this shell. Run: ghid use $name"
                fi
@@ -703,7 +787,8 @@ ghid() {
             [ -d "$d" ] || continue
             nm="${d##*/}"
             acct="$(_gh_id_account_in_dir "$d")"
-            _gh_id_is_op "$d" && acct="$acct [1Password]"
+            if _gh_id_has_both "$d"; then acct="$acct [SSO+token]"
+            elif _gh_id_is_op "$d"; then acct="$acct [1Password]"; fi
             mark=""
             [[ "$nm" == "$current" ]] && mark="←  this shell"
             printf "  %-18s %-26s %s\n" "$nm" "${acct:-(not logged in)}" "$mark"

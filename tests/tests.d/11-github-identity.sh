@@ -758,12 +758,14 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
     (( ok )) && pass_test "ghid list marks 1Password rows, never calls op, and GH_TOKEN does not bleed into other rows (zsh+bash)" \
              || fail_test "ghid list called op, or showed this shell's GH_TOKEN on other identities"
 
-    ## --- guards: add will not take over a gh login; import/login will not touch a 1Password identity ---
+    ## --- guards: add will not take over a gh login of ANOTHER account; import/login will not touch a 1Password identity ---
+    ## (Since 2026-12-14 a token for the SAME account may join a gh login: see the --token tests.)
     ok=1
     for sh in zsh bash; do
         TK="$source_toolkit_file" $sh -c "$op_mock"'
-            ghid add work --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 1
+            ghid add work --op op://v/other/credential --expect someone-else >/dev/null 2>&1 && exit 1
             [ ! -e "$GH_ID_HOME/work/op-ref" ] || exit 2
+            [ -f "$GH_ID_HOME/work/hosts.yml" ] || exit 2
             ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 3
             echo tok > "$GH_ID_HOME/../t.txt"
             ghid import work-pat --token-file "$GH_ID_HOME/../t.txt" --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 4
@@ -774,8 +776,48 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
             exit 0
         ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
     done
-    (( ok )) && pass_test "ghid add refuses a gh-login name and a non-op:// ref; import/login refuse a 1Password identity (zsh+bash)" \
+    (( ok )) && pass_test "ghid add refuses a gh login of another account and a non-op:// ref; import/login refuse a 1Password identity (zsh+bash)" \
              || fail_test "a guard between 1Password and keychain identities is missing"
+
+    ## --- one name, two ways: a token added to an SSO login; use = login, use --token = token ---
+    ## Mark, 2026-12-14: "give me option to use a token or to use SSO".
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            d="$GH_ID_HOME/work"
+            [ -f "$d/hosts.yml" ] && [ -f "$d/op-ref" ] || exit 2      ## login kept, token added
+            : > "$OPLOG"; ghid use work >/dev/null 2>&1 || exit 3
+            [ -z "${GH_TOKEN:-}" ] || exit 4                         ## plain use = the login, no token
+            [ ! -s "$OPLOG" ] || exit 5                              ## and no 1Password call (no Touch ID)
+            ghid use work --token >/dev/null 2>&1 || exit 6
+            [ "$GH_TOKEN" = tok-good ] || exit 7
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 8
+            ghid use work --sso >/dev/null 2>&1 || exit 9
+            [ -z "${GH_TOKEN:-}" ] || exit 10                        ## back to the login drops the token
+            ghid list 2>/dev/null | grep -q "work .*\[SSO+token\]" || exit 11
+            ## --token where there is none, --sso where there is no login: refused, shell unchanged
+            ghid use work >/dev/null 2>&1
+            mkdir -p "$GH_ID_HOME/plain"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/plain/hosts.yml"
+            ghid use plain --token >/dev/null 2>&1 && exit 12
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 13
+            ghid add tokonly --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 14
+            ghid use work >/dev/null 2>&1
+            ghid use tokonly --sso >/dev/null 2>&1 && exit 15
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 16
+            ghid use work --bogus >/dev/null 2>&1 && exit 17
+            ## a token-only identity still binds its token with plain use (unchanged)
+            ghid use tokonly >/dev/null 2>&1 || exit 18
+            [ "$GH_TOKEN" = tok-good ] || exit 19
+            ## a failed --token add on a login keeps the login and leaves no token files
+            mkdir -p "$GH_ID_HOME/keep"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/keep/hosts.yml"
+            ghid add keep --op op://v/missing/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 20
+            [ -f "$GH_ID_HOME/keep/hosts.yml" ] && [ ! -e "$GH_ID_HOME/keep/op-ref" ] || exit 21
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "one name, two ways: use = SSO login (no op call), --token = 1Password, --sso drops the token; bad options refused (zsh+bash)" \
+             || fail_test "ghid use --token/--sso does not pick the right way in, or a refusal changed the shell"
 
     ## --- auto-bind on cd never calls op (no surprise Touch ID prompt) ---
     if TK="$source_toolkit_file" zsh -c "$op_mock"'
@@ -925,6 +967,60 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
         skip_test "ghid add write-failure rollback (needs chflags, macOS)"
     fi
 
+    ## --- --op-account: saved with the identity, passed to op read, dropped on an update without it ---
+    ## Why: with two 1Password accounts an op:// reference does not say which one, and op
+    ## looked in the wrong one (2026-12-14: token in the personal account, op read empty).
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$op_mock"'
+            ghid add work-pat --op op://v/good/credential --op-account acct-a.1password.com --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 1
+            [ "$GH_TOKEN" = tok-good ] || exit 2
+            [ "$(cat "$GH_ID_HOME/work-pat/op-account")" = acct-a.1password.com ] || exit 3
+            grep -qx "op read op://v/good/credential --account acct-a.1password.com" "$OPLOG" || exit 4
+            : > "$OPLOG"; ghid use work >/dev/null 2>&1; ghid use work-pat >/dev/null 2>&1 || exit 5
+            grep -qx "op read op://v/good/credential --account acct-a.1password.com" "$OPLOG" || exit 6
+            ## update without --op-account: the old account must not stick
+            : > "$OPLOG"; ghid add work-pat --op op://v/good/credential --expect Mark-Hubers_alvaria >/dev/null 2>&1 || exit 7
+            [ ! -e "$GH_ID_HOME/work-pat/op-account" ] || exit 8
+            grep -qx "op read op://v/good/credential" "$OPLOG" || exit 9
+            ## a value that looks like a flag is refused before anything is written
+            ghid add z --op op://v/good/credential --op-account --expect --expect Mark-Hubers_alvaria >/dev/null 2>&1 && exit 10
+            [ ! -e "$GH_ID_HOME/z" ] || exit 11
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid add --op-account: saved, passed to op read on add and use, dropped on update without it (zsh+bash)" \
+             || fail_test "ghid add --op-account not saved, not passed to op, or kept after an update without it"
+
+    ## --- a failed read shows 1Password's own reason, and the hint to name the account ---
+    ok=1
+    for sh in zsh bash; do
+        out="$(TK="$source_toolkit_file" $sh -c "$op_mock"'
+            op() { echo "op $*" >> "$OPLOG"; echo "[ERROR] \"Private\" is not a vault in this account" >&2; return 1; }
+            ghid add work-pat --op op://Private/item/field --expect Mark-Hubers_alvaria 2>&1
+        ' 2>&1)"
+        case "$out" in *'1Password said: [ERROR] "Private" is not a vault'*) ;; *) ok=0; echo "    ($sh: reason not shown)";; esac
+        case "$out" in *'--op-account <account>'*) ;; *) ok=0; echo "    ($sh: no account hint)";; esac
+    done
+    (( ok )) && pass_test "a failed 1Password read shows op's reason and the --op-account hint (zsh+bash)" \
+             || fail_test "a failed 1Password read hides op's reason or the --op-account hint"
+
+    ## --- a token GitHub refuses: say so plainly, never print GitHub's error JSON as the login ---
+    ## Why: 2026-12-14 a 1Password field held the account password; the message read
+    ## "logs in as '{ "message": "Bad credentials" ...'".
+    ok=1
+    for sh in zsh bash; do
+        out="$(TK="$source_toolkit_file" $sh -c "$op_mock"'
+            gh() { if [ "$1" = api ] && [ "$2" = user ]; then printf "%s\n" "{\"message\": \"Bad credentials\", \"status\": \"401\"}"; return 1; fi; return 1; }
+            ghid add bad --op op://v/good/credential --expect Mark-Hubers_alvaria 2>&1
+            [ ! -e "$GH_ID_HOME/bad" ] || echo LEFT-DIR
+        ' 2>&1)"
+        case "$out" in *'GitHub refused the token'*) ;; *) ok=0; echo "    ($sh: no plain refusal message)";; esac
+        case "$out" in *'Bad credentials'*|*LEFT-DIR*) ok=0; echo "    ($sh: error JSON shown as login, or dir left)";; esac
+    done
+    (( ok )) && pass_test "a token GitHub refuses says so plainly, no error JSON as the login, nothing kept (zsh+bash)" \
+             || fail_test "a refused token prints GitHub's error JSON as the login, or keeps the identity"
+
     ## --- a flag with no value returns, it does not spin forever (was a real hang) ---
     ok=1
     for sh in zsh bash; do
@@ -934,6 +1030,7 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
             ghid login x --scopes       >/dev/null 2>&1 && exit 3
             ghid add x --op             >/dev/null 2>&1 && exit 4
             ghid add x --op op://v/good/credential --expect >/dev/null 2>&1 && exit 5
+            ghid add x --op op://v/good/credential --expect Mark-Hubers_alvaria --op-account >/dev/null 2>&1 && exit 6
             exit 0
         ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?, 142 = killed by the 5s alarm)"; }
     done
