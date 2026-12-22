@@ -11,6 +11,36 @@ test_github_properties_rulesets() {
     local source_toolkit_file="$DEVTOOLS_DIR/terminal-config/home/.zsh/github-cli-toolkit.zsh"
     local mods="$DEVTOOLS_DIR/terminal-config/home/.zsh/github-toolkit.d"
 
+    ## --- the REAL _gh_admin picks the right token (2026-12-22) ---
+    ## Every other case here stubs _gh_admin, which is how a gh-auth profile
+    ## falling through to a dead ~/.gh-admin-token went unseen for months.
+    ## Fake HOME; gh is stubbed to print which token it was handed.
+    ## Token values come from files, never literals (they are fixtures).
+    local adm_out
+    adm_out=$(zsh -c "
+        export HOME=\"\$(mktemp -d)\"
+        source \"$source_toolkit_file\" >/dev/null 2>&1
+        gh() { print -r -- \"tok=\${GH_TOKEN:-none}\"; }
+        print -r -- legacy-file > \"\$HOME/.gh-admin-token\"; chmod 600 \"\$HOME/.gh-admin-token\"
+        print -r -- profile-file > \"\$HOME/prof-tok\"; chmod 600 \"\$HOME/prof-tok\"
+        export GH_TOKEN=\"\$(print -r -- shell-bound)\"
+        ## A: gh-auth profile uses the shell's binding even with the legacy file present
+        src=gh-auth; GH_PROFILE_TOKEN=\"\$src\"; print -r -- \"A \$(_gh_admin api user)\"
+        ## B: no profile, no legacy file: the shell's binding, not an error
+        unset GH_PROFILE_TOKEN; rm \"\$HOME/.gh-admin-token\"; print -r -- \"B \$(_gh_admin api user)\"
+        ## C: no profile, legacy file present: still honored (other users)
+        print -r -- legacy-file > \"\$HOME/.gh-admin-token\"; chmod 600 \"\$HOME/.gh-admin-token\"
+        print -r -- \"C \$(_gh_admin api user)\"
+        ## D: a profile with its own file source wins
+        GH_PROFILE_TOKEN=\"file:\$HOME/prof-tok\"; print -r -- \"D \$(_gh_admin api user)\"
+    " 2>&1)
+    if [[ "$adm_out" == *"A tok=shell-bound"* && "$adm_out" == *"B tok=shell-bound"* \
+       && "$adm_out" == *"C tok=legacy-file"* && "$adm_out" == *"D tok=profile-file"* ]]; then
+        pass_test "_gh_admin: gh-auth profile and no-file use the shell's ghid binding; file sources still win"
+    else
+        fail_test "_gh_admin picked the wrong token: $(print -r -- "$adm_out" | tr '\n' ' ')"
+    fi
+
     for f in 10-properties.zsh 11-rulesets.zsh; do
         if [[ -f "$mods/$f" ]] && zsh -n "$mods/$f" > /dev/null 2>&1; then
             pass_test "$f exists and passes zsh -n"

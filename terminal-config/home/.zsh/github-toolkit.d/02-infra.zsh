@@ -2,9 +2,15 @@
 # GitHub CLI Toolkit — Infrastructure (admin token, target parsing, error handling)
 # ============================================================================
 
-## Run gh with admin token (profile-aware, legacy fallback)
+## Run gh for an admin call. Which token, in order:
+##   1. the active profile's own source (file:, env:, keychain:)
+##   2. profile token=gh-auth: gh exactly as this shell is bound, so
+##      `ghid use work --token` gives the 1Password token (2026-12-22)
+##   3. no profile: the legacy ~/.gh-admin-token if it still exists,
+##      else gh as this shell is bound
+## Before 2026-12-22 a gh-auth profile fell through to the legacy file and
+## failed when it was gone or expired: every admin call broke with it.
 _gh_admin() {
-   ## If a profile is active, use its token source
    if [[ -n "$GH_PROFILE_TOKEN" && "$GH_PROFILE_TOKEN" != "gh-auth" ]]; then
       local token
       token=$(_gh_resolve_token "$GH_PROFILE_TOKEN") || return 1
@@ -14,15 +20,10 @@ _gh_admin() {
       fi
    fi
 
-   ## Fallback: legacy ~/.gh-admin-token file
    local token_file="$HOME/.gh-admin-token"
-   if [[ ! -f "$token_file" ]]; then
-      echo "✗ Admin token not found: $token_file"
-      echo ""
-      echo "Options:"
-      echo "  1. Create a profile:   ghprofile create"
-      echo "  2. Manual token file:  echo 'ghp_xxx' > ~/.gh-admin-token && chmod 600 ~/.gh-admin-token"
-      return 1
+   if [[ "$GH_PROFILE_TOKEN" == "gh-auth" || ! -f "$token_file" ]]; then
+      gh "$@"
+      return $?
    fi
    local perms
    perms=$(stat -f '%Lp' "$token_file" 2>/dev/null || stat -c '%a' "$token_file" 2>/dev/null)
