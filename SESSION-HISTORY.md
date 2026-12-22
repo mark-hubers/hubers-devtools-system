@@ -27,7 +27,7 @@ All five put **credential isolation** first and the language question second. Cl
 - Trust policies: JSON checked, IAM Access Analyzer 0 findings. Per the parallel session's record (not re-verified here): roles now exist in both accounts, profiles set, `awsid check` green on all four rows on both Macs.
 
 ### What's Next
-- [ ] `awsid mint <handle>`: assume `scrm-aws-access-ro` for 1 h, write to an AI-only credentials file; Claude Code gets `AWS_CONFIG_FILE` + `AWS_SHARED_CREDENTIALS_FILE=/dev/null`.
+- [x] (built in 6f6007b; ticked 2026-12-21) `awsid mint <handle>`: assume `scrm-aws-access-ro` for 1 h, write to an AI-only credentials file; Claude Code gets `AWS_CONFIG_FILE` + `AWS_SHARED_CREDENTIALS_FILE=/dev/null`.
 - [ ] Install the guard hook (needs Mark's Caliber unlock of `~/.claude/hooks/`).
 - [ ] Names for the 8 unnamed SSO accounts (`awsid sso` prints the lines).
 - [ ] Later, one-way: strip AdministratorAccess off the hub user, retire the vox key.
