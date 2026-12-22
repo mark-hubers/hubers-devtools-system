@@ -222,8 +222,8 @@ ghid push off        # back to your default git credential helper
 
 | Command | Description |
 |---------|-------------|
-| `ghid use <name>` | Bind **this shell** to identity `<name>` (isolated config dir) |
-| `ghid login <name>` | Bind + browser-login a brand-new identity |
+| `ghid use <name>` | Bind **this shell** to identity `<name>`. Binds only, never creates: an unknown name is refused and lists the ones you have |
+| `ghid login <name>` | Browser-login, then bind. Staged: a cancelled login changes nothing |
 | `ghid import <name> [account]` | Seed an identity from a token already in your global `gh` (no browser) |
 | `ghid import <name> --token-file F --expect <login>` | Seed from a **PAT you hold** for an account NOT in global `gh` (service accounts). No browser |
 | `ghid import <name> --stdin --expect <login>` | Same, token piped in. `--expect` is **required** on both PAT forms |
@@ -254,9 +254,19 @@ filesystem (PWD), it survives subshells that don't inherit env vars.
 
 **Powerlevel10k segment:** add `ghid` to `POWERLEVEL9K_LEFT_PROMPT_ELEMENTS` in
 `~/.p10k.zsh` (next to `awsid`). It shows `gh:work` (SSO login, green),
-`gh:work TOKEN` (1Password token, yellow), or `gh:GH_TOKEN!` (red: a GH_TOKEN
-ghid did not set, so gh is not using any identity). Nothing when unbound.
-Parameter tests only, no fork per prompt.
+`gh:work TOKEN` (1Password token, yellow), or red `gh:GH_TOKEN!` /
+`gh:GITHUB_TOKEN!` (a token ghid did not set is in charge, so gh is not using
+any identity). Nothing when unbound. Runs untraced, so `set -x` never prints
+the token. The ownership check costs one fork and runs only when the token
+changes; every other prompt is parameter tests. `ghid show` gives the same
+override warning in words.
+
+**Staged seeding (2026-12-22):** `ghid login` and `ghid import` log in inside a
+private staging dir and move the result into place only on success. A
+cancelled login, a failed import, or a token for the wrong `--expect` account
+changes nothing: not the shell's binding or 1Password token, not an existing
+identity, not one another shell made meanwhile. gh itself still writes the
+system keychain (keyed by host + login); that is why `ghid add` exists.
 
 ```bash
 # One-time: seed two identities from your existing global logins

@@ -19,8 +19,11 @@
 #
 # Two layers:
 #   1. Per-terminal:  ghid use <name>      (binds THIS shell only)
-#   2. Per-repo:      .gh-id file in repo  (auto-binds via opt-in chpwd hook)
-#                     — survives fresh subshells, so automation/CI bind too.
+#   2. Per-repo:      .gh-id file in repo  (auto-binds via opt-in chpwd hook,
+#                     on cd, in a shell that ran `ghid auto on`). Child
+#                     processes inherit the binding (GH_CONFIG_DIR is
+#                     exported). Scripts and CI do NOT read .gh-id on their
+#                     own: run `ghid use NAME` or export GH_CONFIG_DIR there.
 #
 # Identity homes live under $GH_ID_HOME (default ~/.config/gh-identities),
 # one isolated gh config dir per identity.
@@ -133,18 +136,88 @@ _gh_id_push_route_clear() {
 
 ## Core bind: point this shell at identity <name>. Creates the dir (700) if new.
 ## Quiet (no output); returns 1 on invalid name. Used by ghid + autodetect.
+## Every identity name, one per line. The one place that walks GH_ID_HOME.
+## Portable: a bare glob qualifier (*(N/)) needs zsh's BARE_GLOB_QUAL, which
+## is NOT on in every zsh (off in some non-interactive shells) and does not
+## exist in bash. The -d test also absorbs the unmatched-glob literal on an
+## empty dir.
+_gh_id_names() {
+   ## zsh NOMATCH would abort the loop on an empty home ("no matches found").
+   [ -n "${ZSH_VERSION:-}" ] && setopt localoptions nullglob
+   local d nm
+   for d in "$GH_ID_HOME"/*; do
+      [ -d "$d" ] || continue
+      nm="${d##*/}"
+      case "$nm" in .*) continue ;; esac   ## staging dirs, even under GLOB_DOTS
+      echo "$nm"
+   done
+   return 0
+}
+
+## Create or refresh identity NAME by running a gh login in a PRIVATE staging
+## dir, and only on success move the result into place (2026-12-22, from a
+## two-model Copilot review). Until it succeeds nothing changes: not this
+## shell's binding or token, not an existing identity, not one another shell
+## just made. The old code bound first and cleaned up after, and lost all three.
+##   _gh_id_seed NAME EXPECT -- <gh auth login ...>
+## EXPECT may be empty (browser login: whoever logs in is the account).
+## Stdin passes through to the login command (import pipes the token in).
+## Returns 1 if the login fails, 2 on an --expect mismatch. Does NOT bind:
+## the caller binds, so this is safe in a bash pipeline subshell.
+## Note: gh still writes the system keychain, keyed by host + login. That is
+## gh's design and the reason `ghid add` (1Password) exists.
+_gh_id_seed() {
+   [ -n "${ZSH_VERSION:-}" ] && setopt localoptions nullglob
+   local name="$1" expect="$2"
+   shift 2
+   [[ "${1:-}" == "--" ]] && shift
+   local dir stage acct f
+   dir="$(_gh_id_dir "$name")"
+   [[ -d "$GH_ID_HOME" ]] || mkdir -p "$GH_ID_HOME" || return 1
+   chmod 700 "$GH_ID_HOME" || return 1
+   stage="$(mktemp -d "$GH_ID_HOME/.seed.XXXXXX")" || return 1
+   chmod 700 "$stage" || { rm -rf "$stage"; return 1; }
+   ## The login sees only the staging dir. GH_TOKEN/GITHUB_TOKEN would make
+   ## `gh auth login` refuse, and GH_HOST/enterprise tokens would send it
+   ## elsewhere, so the subshell drops them. This shell keeps all of it.
+   if ! ( unset GH_TOKEN GITHUB_TOKEN GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+          export GH_CONFIG_DIR="$stage"
+          "$@" ); then
+      rm -rf "$stage"
+      return 1
+   fi
+   acct="$(_gh_id_account_in_dir "$stage")"
+   if [[ -n "$expect" && "$acct" != "$expect" ]]; then
+      rm -rf "$stage"
+      echo "✗ That token logs in as '${acct:-nobody}', expected '$expect'. Nothing was saved."
+      return 2
+   fi
+   ## Commit. mkdir, never `mv stage dir`: if another shell made the dir in
+   ## the meantime, mv would nest the stage INSIDE it. Files move one by one
+   ## (a rename on the same filesystem), so a reader never sees half a file.
+   mkdir -m 700 "$dir" 2>/dev/null || [[ -d "$dir" ]] || { rm -rf "$stage"; return 1; }
+   for f in "$stage"/*; do
+      [ -f "$f" ] && { mv -f "$f" "$dir/" || { rm -rf "$stage"; return 1; }; }
+   done
+   rm -rf "$stage"
+   return 0
+}
+
 _gh_id_use_quiet() {
    local name="${1:-}"
    _gh_id_valid_name "$name" || return 1
    ## Keep the identity home private so other local users can't enumerate names.
    [[ -d "$GH_ID_HOME" ]] || mkdir -p "$GH_ID_HOME" || return 1
-   chmod 700 "$GH_ID_HOME" 2>/dev/null
    local dir
    dir="$(_gh_id_dir "$name")"
    mkdir -p "$dir" || return 1
    ## Enforce 700 on EVERY bind, not just creation (a restored/backup dir or a
-   ## different umask could otherwise leave hosts.yml world-readable).
-   chmod 700 "$dir" 2>/dev/null
+   ## different umask could otherwise leave hosts.yml world-readable). If it
+   ## cannot be enforced, do not bind: the privacy promise would be a lie.
+   if ! chmod 700 "$GH_ID_HOME" "$dir" 2>/dev/null; then
+      echo "✗ Cannot make $dir private (chmod 700 failed). Not bound." >&2
+      return 1
+   fi
    ## A GH_TOKEN from a 1Password identity outranks GH_CONFIG_DIR in gh, so it
    ## must go, or the new identity is a lie. Only now, once nothing above can
    ## fail: a failed bind must keep the old token with the old binding.
@@ -280,7 +353,11 @@ _gh_id_op_bind_impl() {
    fi
    ## A token for the wrong account still authenticates. Check the owner.
    ## On a refused token gh prints GitHub's error JSON to stdout: never treat that as a login.
-   login="$(unset GITHUB_TOKEN; GH_TOKEN="$tok" gh api user --jq .login 2>/dev/null)" || login=""
+   ## Pin github.com and drop GH_HOST / enterprise tokens: with GH_HOST set,
+   ## gh asked the enterprise host with ITS token and the check passed for a
+   ## token it never looked at (Copilot review, 2026-12-22).
+   login="$(unset GITHUB_TOKEN GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+            GH_TOKEN="$tok" gh api --hostname github.com user --jq .login 2>/dev/null)" || login=""
    if [[ -z "$login" ]]; then
       echo "✗ GitHub refused the token from 1Password (bad, expired or revoked). Expected '$expect'" >&2
       echo "  Is that field a GitHub token (ghp_... or github_pat_...)? A password does not work." >&2
@@ -331,7 +408,8 @@ _gh_id_chpwd_hook() {
    ## Only rebind if it differs from the current binding (avoid churn)
    [[ "$marker" == "$(_gh_id_current_name)" ]] && return 0
    if ! _gh_id_valid_name "$marker"; then
-      echo "⚠ ghid: .gh-id names an invalid identity '$marker' — ignored"
+      ## %q: a cloned repo's .gh-id could carry terminal escape bytes.
+      printf '⚠ ghid: .gh-id names an invalid identity %q, ignored\n' "$marker"
       return 0
    fi
    if [[ ! -d "$(_gh_id_dir "$marker")" ]]; then
@@ -363,7 +441,8 @@ _gh_id_prompt_info() {
 
 ghid() {
    local subcmd="${1:-show}"
-   shift 2>/dev/null
+   ## A bare `shift` with no args fails, and killed a `set -e` caller.
+   if [[ $# -gt 0 ]]; then shift; fi
 
    case "$subcmd" in
       use)
@@ -389,6 +468,16 @@ ghid() {
             return 1
          fi
          local udir; udir="$(_gh_id_dir "$name")"
+         ## `use` binds; it never creates. Before 2026-12-22 a typo (or a check
+         ## run on a Mac with no logins) left an empty identity dir behind.
+         ## Only login / import / add create one.
+         if [[ ! -d "$udir" ]]; then
+            echo "✗ No identity named '$name'. This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
+            local have; have="$(_gh_id_names | tr '\n' ' ')"
+            echo "  Have: ${have:-(none yet)}"
+            echo "  Create: ghid login $name | ghid import $name [account] | ghid add $name --op \"op://…\" --expect <gh-login>"
+            return 1
+         fi
          if [[ "$way" == token ]] && ! _gh_id_is_op "$udir"; then
             echo "✗ '$name' has no 1Password token. Add one: ghid add $name --op \"op://…\" --expect <gh-login>"
             echo "  This shell is unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
@@ -486,25 +575,34 @@ ghid() {
             echo "  Use another name, or bind it with: ghid use $name"
             return 1
          fi
-         _gh_id_use_quiet "$name" || return 1
-         echo "🌐 Logging into isolated identity '$name' (config dir: $GH_CONFIG_DIR)"
-         ## GH_CONFIG_DIR is already exported by _gh_id_use_quiet, so this auth
-         ## touches ONLY this identity — never your global/other accounts.
-         if [[ -n "$scopes" ]]; then
-            gh auth login --hostname github.com --git-protocol https --web --scopes "$scopes"
-         else
-            gh auth login --hostname github.com --git-protocol https --web
+         echo "🌐 Logging into identity '$name' (browser). This shell stays as it is until it works."
+         local -a extra=()
+         [[ -n "$scopes" ]] && extra=(--scopes "$scopes")
+         ## Staged: a cancelled or failed login leaves this shell, its token,
+         ## and any existing '$name' exactly as they were.
+         if ! _gh_id_seed "$name" "" -- \
+               gh auth login --hostname github.com --git-protocol https --web "${extra[@]}"; then
+            echo "✗ Login for '$name' did not finish. '$name' and this shell are unchanged."
+            return 1
          fi
+         _gh_id_use_quiet "$name" || return 1
+         echo "✓ This shell → identity '$name' (github.com: $(_gh_id_account_in_dir "$GH_CONFIG_DIR"))"
          ;;
 
       import)
          ## The whole import handles a token, so it runs untraced end to end.
          ## The internal label below is the real body; not for direct use.
+         ## The flag is a dynamic-scope local: only this path can reach the label.
+         local _gh_id_via_import=1
          _gh_id_untraced ghid __import_untraced "$@"
          return $?
          ;;
 
       __import_untraced)
+         if [[ "${_gh_id_via_import:-}" != 1 ]]; then
+            echo "✗ Internal. Use: ghid import <name> ...   (it turns tracing off first)"
+            return 1
+         fi
          local name="${1:-}"
          [[ $# -gt 0 ]] && shift
          local account="" tokfile="" expect="" use_stdin=0
@@ -587,45 +685,22 @@ ghid() {
                fi
             fi
          fi
-         ## Remember the current binding and whether the dir already existed. A failed
-         ## seed must not leave this shell bound to a half-built identity, and must not
-         ## leave a stub dir behind that later reads as a real identity.
-         local prev_cfg="${GH_CONFIG_DIR:-}" prev_id="${GH_ACTIVE_IDENTITY:-}"
-         ## A 1Password token is part of the binding too: _gh_id_use_quiet drops
-         ## it, so keep it to put back on failure (xtrace is already off here).
-         local prev_tok="" prev_fp=""
-         if _gh_id_token_owned; then
-            prev_tok="${GH_TOKEN:-}"
-            prev_fp="${GH_ID_TOKEN_OWNED:-}"
-         fi
-         local existed=0
-         [[ -d "$(_gh_id_dir "$name")" ]] && existed=1
-         _gh_id_use_quiet "$name" || return 1
-         local new_dir="$GH_CONFIG_DIR" acct="" fail=""
-         if echo "$tok" | gh auth login --hostname github.com --git-protocol https --with-token 2>/dev/null; then
-            acct="$(_gh_id_account_in_dir "$GH_CONFIG_DIR")"
-            if [[ -n "$expect" && "$acct" != "$expect" ]]; then
-               fail="✗ Token belongs to '${acct:-unknown}', expected '$expect' — identity NOT kept"
-            fi
-         else
-            fail="✗ Failed to seed identity '$name' from token"
-         fi
-         if [[ -n "$fail" ]]; then
-            echo "$fail"
-            if [[ -n "$prev_cfg" ]]; then
-               export GH_CONFIG_DIR="$prev_cfg"
-               export GH_ACTIVE_IDENTITY="$prev_id"
-               if [[ -n "$prev_tok" ]]; then
-                  export GH_TOKEN="$prev_tok"
-                  export GH_ID_TOKEN_OWNED="$prev_fp"
-               fi
-            else
-               unset GH_CONFIG_DIR GH_ACTIVE_IDENTITY
-            fi
-            (( existed )) || rm -rf "$new_dir"
+         ## Staged (see _gh_id_seed): a failed or wrong-account seed changes
+         ## nothing. Not this shell's binding or 1Password token, not an existing
+         ## '$name' (a re-import used to keep the replaced login), and not a
+         ## '$name' another shell made meanwhile (it used to be rm -rf'd).
+         ## printf is a builtin, so the token is never on argv.
+         local seed_rc=0
+         printf '%s\n' "$tok" | _gh_id_seed "$name" "$expect" -- \
+            gh auth login --hostname github.com --git-protocol https --with-token 2>/dev/null || seed_rc=$?
+         tok=""
+         if (( seed_rc != 0 )); then
+            (( seed_rc == 1 )) && echo "✗ Failed to seed identity '$name' from that token."
+            echo "  '$name' and this shell are unchanged (${GH_ACTIVE_IDENTITY:-global gh})."
             return 1
          fi
-         echo "✓ Identity '$name' seeded (github.com: ${acct:-unknown}). This shell is now bound to it."
+         _gh_id_use_quiet "$name" || return 1
+         echo "✓ Identity '$name' seeded (github.com: $(_gh_id_account_in_dir "$GH_CONFIG_DIR")). This shell is now bound to it."
          ;;
 
       add)
@@ -692,7 +767,11 @@ ghid() {
             fi
          fi
          mkdir -p "$GH_ID_HOME" "$dir" || return 1
-         chmod 700 "$GH_ID_HOME" "$dir" 2>/dev/null
+         if ! chmod 700 "$GH_ID_HOME" "$dir" 2>/dev/null; then
+            echo "✗ Cannot make $dir private (chmod 700 failed). Nothing added."
+            (( existed )) || rmdir "$dir" 2>/dev/null
+            return 1
+         fi
          ## A failed write must take the same rollback as a failed bind: on an
          ## update, a half-written pair (new op-ref, old expect) would make the
          ## next `ghid use` bind the new item unchecked (Grok, 2026-12-14,
@@ -761,6 +840,13 @@ ghid() {
                _gh_kv "git push" "⚠ default helper — run: ghid push on  (or: gh auth setup-git)"
             fi
          fi
+         ## gh uses GH_TOKEN, then GITHUB_TOKEN, before any config dir. One that
+         ## ghid did not set means gh is NOT running as the identity shown above.
+         if [[ -n "${GH_TOKEN:-}" ]] && ! _gh_id_token_owned; then
+            _gh_kv "⚠ Override" "GH_TOKEN is set (not by ghid). gh uses it, not this identity"
+         elif [[ -z "${GH_TOKEN:-}" && -n "${GITHUB_TOKEN:-}" ]]; then
+            _gh_kv "⚠ Override" "GITHUB_TOKEN is set. gh uses it, not this identity"
+         fi
          _gh_rule
          ;;
 
@@ -779,20 +865,15 @@ ghid() {
          printf "  %-18s %-26s %s\n" "IDENTITY" "ACCOUNT" "ACTIVE"
          _gh_rule_light
          local d nm acct mark
-         ## Portable listing: a bare glob qualifier (*(N/)) needs zsh's
-         ## BARE_GLOB_QUAL, which is NOT on in every zsh (it is off in some
-         ## non-interactive shells) and does not exist in bash at all. The
-         ## -d test also absorbs the unmatched-glob literal on an empty dir.
-         for d in "$GH_ID_HOME"/*; do
-            [ -d "$d" ] || continue
-            nm="${d##*/}"
+         while IFS= read -r nm; do
+            d="$(_gh_id_dir "$nm")"
             acct="$(_gh_id_account_in_dir "$d")"
             if _gh_id_has_both "$d"; then acct="$acct [SSO+token]"
             elif _gh_id_is_op "$d"; then acct="$acct [1Password]"; fi
             mark=""
             [[ "$nm" == "$current" ]] && mark="←  this shell"
             printf "  %-18s %-26s %s\n" "$nm" "${acct:-(not logged in)}" "$mark"
-         done
+         done < <(_gh_id_names)
          _gh_rule
          echo "  Bind this shell:  ghid use <identity>"
          ;;
@@ -877,8 +958,9 @@ _gh_id_help() {
    echo "THIS shell only (no ~/.gitconfig change). 'ghid show' reports the state."
    echo ""
    echo "Per-repo binding: put an identity name in a '.gh-id' file at the repo"
-   echo "root (gitignore it). With 'ghid auto on', cd-ing in binds automatically —"
-   echo "this also works for fresh subshells (CI, scripts, agents)."
+   echo "root (gitignore it). With 'ghid auto on', cd-ing in binds automatically."
+   echo "Programs started from that shell inherit the binding. Scripts and CI do"
+   echo "not read .gh-id on their own: run 'ghid use NAME' there first."
    echo ""
    echo "Prompt tag: _gh_id_prompt_info → [id:<name>]  (wire into your PROMPT)"
    echo "Powerlevel10k: add 'ghid' to POWERLEVEL9K_LEFT_PROMPT_ELEMENTS in ~/.p10k.zsh"
@@ -897,16 +979,30 @@ _gh_id_help() {
 ## Enable: add `ghid` to POWERLEVEL9K_LEFT_PROMPT_ELEMENTS in ~/.p10k.zsh.
 ## Runs on every prompt, so: parameter tests only. No fork, no gh, no op.
 ## --------------------------------------------------------------------------
+## Review fixes 2026-12-22: runs untraced (set -x printed the token), checks
+## REAL ownership (the checksum, not just "a marker exists"), and flags a
+## GITHUB_TOKEN, which also outranks the identity. Ownership costs a fork,
+## so it is cached and re-checked only when the token or marker changes.
 if [ -n "${ZSH_VERSION:-}" ]; then
+   typeset -g _GH_ID_PROMPT_SEEN="" _GH_ID_PROMPT_OWN=0
    prompt_ghid() {
+      setopt localoptions no_xtrace
       local name=""
       case "${GH_CONFIG_DIR:-}" in
          "$GH_ID_HOME"/*) name="${GH_CONFIG_DIR##*/}" ;;
       esac
-      if [[ -n "${GH_TOKEN:-}" && -z "${GH_ID_TOKEN_OWNED:-}" ]]; then
-         p10k segment -f red -t "gh:GH_TOKEN!"
-      elif [[ -n "$name" && -n "${GH_TOKEN:-}" ]]; then
-         p10k segment -f yellow -t "gh:$name TOKEN"
+      if [[ -n "${GH_TOKEN:-}" ]]; then
+         if [[ "${GH_TOKEN}|${GH_ID_TOKEN_OWNED:-}" != "$_GH_ID_PROMPT_SEEN" ]]; then
+            _GH_ID_PROMPT_SEEN="${GH_TOKEN}|${GH_ID_TOKEN_OWNED:-}"
+            if _gh_id_token_owned; then _GH_ID_PROMPT_OWN=1; else _GH_ID_PROMPT_OWN=0; fi
+         fi
+         if (( _GH_ID_PROMPT_OWN )) && [[ -n "$name" ]]; then
+            p10k segment -f yellow -t "gh:$name TOKEN"
+         else
+            p10k segment -f red -t "gh:GH_TOKEN!"
+         fi
+      elif [[ -n "${GITHUB_TOKEN:-}" ]]; then
+         p10k segment -f red -t "gh:GITHUB_TOKEN!"
       elif [[ -n "$name" ]]; then
          p10k segment -f green -t "gh:$name"
       fi

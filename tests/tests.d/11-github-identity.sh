@@ -196,19 +196,21 @@ test_github_identity() {
     if zsh -c "
         source \"$source_toolkit_file\"
         export GH_ID_HOME=\"\$(mktemp -d)/ids\"
-        typeset -g _LOGIN_CALLED=0
+        ## The login runs in a subshell against a staging dir (2026-12-22), so
+        ## the mock acts like real gh: it writes hosts.yml into GH_CONFIG_DIR.
         gh() {
             case \"\$1 \$2\" in
                 'auth token') echo 'FAKE-TEST-TOKEN-not-real'; return 0 ;;
-                'auth login') _LOGIN_CALLED=1; cat > /dev/null; return 0 ;;
+                'auth login') cat > /dev/null; echo login-ok > \"\$GH_CONFIG_DIR/hosts.yml\"; return 0 ;;
                 'auth status')
                     echo '  ✓ Logged in to github.com account imported-acct (keyring)'
                     echo '  - Active account: true' ;;
             esac
         }
         ghid import seeded > /dev/null 2>&1 || exit 1
-        [[ \"\$_LOGIN_CALLED\" == '1' ]] || exit 1
-        [[ \"\$GH_ACTIVE_IDENTITY\" == 'seeded' ]] || exit 1
+        [[ \"\$(cat \"\$GH_ID_HOME/seeded/hosts.yml\")\" == login-ok ]] || exit 2   ## committed into place
+        [[ \"\$GH_ACTIVE_IDENTITY\" == 'seeded' ]] || exit 3
+        [[ -z \"\$(ls -A \"\$GH_ID_HOME\" | grep '^\\.')\" ]] || exit 4                ## no staging dir left
         rm -rf \"\${GH_ID_HOME:h}\"
         exit 0
     "; then
@@ -290,6 +292,7 @@ test_github_identity() {
     if zsh -c "
         source \"$source_toolkit_file\"
         export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        mkdir -p \"\$GH_ID_HOME/work\"   ## use binds, never creates (2026-12-22)
         gh() { return 0; }
         ghid use work > /dev/null 2>&1 || exit 1          ## routing OFF → rc 0
         ghid push on  > /dev/null 2>&1
@@ -641,7 +644,9 @@ op() {
    esac
 }
 gh() {
-   if [ "$1" = api ] && [ "$2" = user ]; then
+   ## Answers ONLY the host-pinned owner check (2026-12-22): an unpinned
+   ## `gh api user` could ask a GH_HOST enterprise server with its token.
+   if [ "$1" = api ] && [ "$2" = --hostname ] && [ "$3" = github.com ] && [ "$4" = user ]; then
       case "${GH_TOKEN:-}" in
          tok-good)  echo Mark-Hubers_alvaria ;;
          tok-other) echo someone-else ;;
@@ -1047,18 +1052,154 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
         [[ -z \"\$(prompt_ghid)\" ]] || exit 1                       ## unbound: nothing
         export GH_CONFIG_DIR=\"\$GH_ID_HOME/work\"
         [[ \"\$(prompt_ghid)\" == '-f green -t gh:work' ]] || exit 2   ## SSO login
-        export GH_TOKEN=\"\$GH_ID_HOME\" GH_ID_TOKEN_OWNED=123        ## fixture: any non-empty string
+        export GH_TOKEN=\"\$GH_ID_HOME\"                              ## fixture: any non-empty string
+        export GH_ID_TOKEN_OWNED=\"\$(_gh_id_token_fp)\"               ## owned the way ghid marks it
         [[ \"\$(prompt_ghid)\" == '-f yellow -t gh:work TOKEN' ]] || exit 3
-        unset GH_ID_TOKEN_OWNED                                       ## a GH_TOKEN ghid did not set
+        export GH_TOKEN=\"\$GH_ID_HOME/x\"                            ## swapped, stale marker kept
         [[ \"\$(prompt_ghid)\" == '-f red -t gh:GH_TOKEN!' ]] || exit 4
+        unset GH_ID_TOKEN_OWNED                                       ## a GH_TOKEN ghid did not set
+        [[ \"\$(prompt_ghid)\" == '-f red -t gh:GH_TOKEN!' ]] || exit 5
+        unset GH_TOKEN; export GITHUB_TOKEN=\"\$GH_ID_HOME\"           ## also outranks the identity
+        [[ \"\$(prompt_ghid)\" == '-f red -t gh:GITHUB_TOKEN!' ]] || exit 6
+        unset GITHUB_TOKEN
+        export GH_TOKEN=\"\$GH_ID_HOME/sentinel-zq\"                  ## must never reach xtrace
+        [[ -z \"\$( { set -x; prompt_ghid; set +x; } 2>&1 >/dev/null | grep sentinel-zq)\" ]] || exit 7
         export GH_CONFIG_DIR=/elsewhere; unset GH_TOKEN               ## not a ghid dir
-        [[ -z \"\$(prompt_ghid)\" ]] || exit 5
+        [[ -z \"\$(prompt_ghid)\" ]] || exit 8
         exit 0
     "; then
-        pass_test "prompt_ghid shows gh:NAME / gh:NAME TOKEN / gh:GH_TOKEN!, nothing when unbound"
+        pass_test "prompt_ghid: NAME / NAME TOKEN (real owner check) / GH_TOKEN! / GITHUB_TOKEN!, untraced, nothing when unbound"
     else
         fail_test "prompt_ghid shows the wrong state"
     fi
+
+    ## --- use binds, never creates: an unknown name is refused, no dir left (2026-12-22) ---
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c '
+            source "$TK" >/dev/null 2>&1
+            export GH_ID_HOME="$(mktemp -d)/ids"
+            mkdir -p "$GH_ID_HOME/work" "$GH_ID_HOME/personal"
+            gh() { return 1; }
+            ghid use work >/dev/null 2>&1 || exit 1
+            out="$(ghid use wrok 2>&1)" && exit 2              ## typo must fail
+            [ -e "$GH_ID_HOME/wrok" ] && exit 3                ## and leave nothing behind
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 4         ## binding unchanged
+            case "$out" in *"Have: personal work"*) ;; *) exit 5 ;; esac
+            [ "$(ghid list 2>/dev/null | grep -c "personal\|work ")" -ge 2 ] || exit 6
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh rc=$?)"; }
+    done
+    (( ok )) && pass_test "ghid use refuses an unknown name, creates nothing, keeps the binding, lists real names (zsh+bash)" \
+             || fail_test "ghid use created or bound an unknown identity"
+
+    ## === Copilot review 2026-12-22: staged seeding and the smaller fixes ===
+    ## Mock gh like the real one: `auth login` writes hosts.yml into whatever
+    ## GH_CONFIG_DIR it is given (the account comes from the token), unless
+    ## LOGIN_FAILS is set. `auth status` reads it back. Fixture tokens only.
+    local seed_mock='
+source "$TK" >/dev/null 2>&1
+export GH_ID_HOME="$(mktemp -d)/ids"; mkdir -p "$GH_ID_HOME"
+unset GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR GH_ACTIVE_IDENTITY GH_ID_TOKEN_OWNED
+gh() {
+   if [ "$1" = auth ] && [ "$2" = login ]; then
+      [ -n "${RACE_DIR:-}" ] && { mkdir -p "$RACE_DIR"; echo winner > "$RACE_DIR/hosts.yml"; }
+      [ -n "${LOGIN_FAILS:-}" ] && return 1
+      t=""; [ -t 0 ] || read -r t
+      case "$t" in good*) echo good-bot ;; *) echo somebody-else ;; esac > "$GH_CONFIG_DIR/hosts.yml"
+      return 0
+   fi
+   if [ "$1" = auth ] && [ "$2" = status ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+      echo "  ✓ Logged in to github.com account $(cat "$GH_CONFIG_DIR/hosts.yml") (keyring)"
+      echo "  - Active account: true"; return 0
+   fi
+   return 1
+}
+mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.yml"
+## Fixture token files (never literals on a TOKEN= line)
+echo good-tok > "$GH_ID_HOME/../good.txt"; echo bad-tok > "$GH_ID_HOME/../bad.txt"
+no_stage() { [ -z "$(ls -A "$GH_ID_HOME" | grep "^\.")" ]; }
+'
+
+    ## A failed browser login changes nothing: binding, the 1Password-style
+    ## token, no new dir, no staging dir.
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$seed_mock"'
+            ghid use work >/dev/null 2>&1 || exit 1
+            export GH_TOKEN="$GH_ID_HOME/fixture"; export GH_ID_TOKEN_OWNED="$(_gh_id_token_fp)"
+            LOGIN_FAILS=1 ghid login fresh </dev/null >/dev/null 2>&1 && exit 2
+            [ "$GH_ACTIVE_IDENTITY" = work ] || exit 3
+            [ "$GH_TOKEN" = "$GH_ID_HOME/fixture" ] || exit 4
+            [ -e "$GH_ID_HOME/fresh" ] && exit 5
+            no_stage || exit 6
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh failed)"; }
+    done
+    (( ok )) && pass_test "a failed ghid login leaves binding, token and disk unchanged (zsh+bash)" \
+             || fail_test "a failed ghid login changed the shell or left a dir behind"
+
+    ## Re-import with the wrong --expect keeps the EXISTING login.
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$seed_mock"'
+            mkdir -p "$GH_ID_HOME/svc"; echo good-bot > "$GH_ID_HOME/svc/hosts.yml"
+            out="$(ghid import svc --token-file "$GH_ID_HOME/../bad.txt" --expect good-bot 2>&1)" && exit 1
+            [ "$(cat "$GH_ID_HOME/svc/hosts.yml")" = good-bot ] || exit 2
+            case "$out" in *"Nothing was saved"*) ;; *) exit 3 ;; esac
+            no_stage || exit 4
+            ## and the right token does replace it and bind
+            ghid import svc --token-file "$GH_ID_HOME/../good.txt" --expect good-bot >/dev/null 2>&1 || exit 5
+            [ "$GH_ACTIVE_IDENTITY" = svc ] || exit 6
+            no_stage || exit 7
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh failed)"; }
+    done
+    (( ok )) && pass_test "a wrong-account re-import keeps the existing login; a right one replaces it (zsh+bash)" \
+             || fail_test "a wrong-account re-import replaced or lost the existing login"
+
+    ## Two shells, one new name: a failing import never deletes the dir the
+    ## other shell made while it ran (simulated inside the login).
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$seed_mock"'
+            RACE_DIR="$GH_ID_HOME/same" LOGIN_FAILS=1 \
+               ghid import same --token-file "$GH_ID_HOME/../good.txt" --expect good-bot >/dev/null 2>&1 && exit 1
+            [ "$(cat "$GH_ID_HOME/same/hosts.yml" 2>/dev/null)" = winner ] || exit 2
+            no_stage || exit 3
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh failed)"; }
+    done
+    (( ok )) && pass_test "a failed import never deletes an identity another shell created meanwhile (zsh+bash)" \
+             || fail_test "a failed import deleted another shell's identity"
+
+    ## Smaller fixes: set -e + bare ghid; zsh nomatch; internal label; show
+    ## warns about a foreign token; .gh-id escape bytes are not echoed raw.
+    ok=1
+    for sh in zsh bash; do
+        TK="$source_toolkit_file" $sh -c "$seed_mock"'
+            ## Not `( set -e; ... ) || exit`: set -e is ignored left of `||`, so
+            ## that form passed even with the bug planted back (checked 12-22).
+            r="$(set -e; ghid >/dev/null 2>&1; echo alive)"
+            [ "$r" = alive ] || exit 1
+            rm -rf "$GH_ID_HOME"; mkdir -p "$GH_ID_HOME"
+            out="$(ghid use nope 2>&1)"; case "$out" in *"no matches"*) exit 2 ;; esac
+            ghid __import_untraced x >/dev/null 2>&1 && exit 3
+            mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.yml"
+            ghid use work >/dev/null 2>&1 || exit 4
+            export GITHUB_TOKEN="$GH_ID_HOME"
+            ghid show 2>&1 | grep -q "GITHUB_TOKEN is set" || exit 5
+            unset GITHUB_TOKEN; export GH_TOKEN="$GH_ID_HOME"
+            ghid show 2>&1 | grep -q "GH_TOKEN is set (not by ghid)" || exit 6
+            unset GH_TOKEN
+            d="$GH_ID_HOME/../repo"; mkdir -p "$d"; printf "\033[31mEVIL\n" > "$d/.gh-id"
+            out="$(cd "$d" && _gh_id_chpwd_hook 2>&1)"
+            case "$out" in *"$(printf "\033")"*) exit 7 ;; esac
+            exit 0
+        ' 2>/dev/null || { ok=0; echo "    ($sh failed)"; }
+    done
+    (( ok )) && pass_test "set -e safe bare ghid, no zsh nomatch, internal label guarded, show warns on GH_TOKEN/GITHUB_TOKEN, .gh-id escapes neutralized (zsh+bash)" \
+             || fail_test "one of the smaller review fixes regressed"
 
     ## --- the toolkit still sources under bash with the zsh-only segment in it ---
     if bash -c "source \"$source_toolkit_file\" >/dev/null 2>&1 && type ghid >/dev/null"; then
