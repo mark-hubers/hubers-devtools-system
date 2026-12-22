@@ -13,6 +13,7 @@
 #   bm tag <name> <a,b>       Set tags        bm untag <name>   Clear tags
 #   bm tags                   Tags with counts
 #   bm scope <name> here|any|<host>   Which machine(s) see this bookmark
+#   bm tabs <tag> [--claude] [--dry]  One iTerm2 tab per bookmark with that tag
 #   bm help | stats | check | edit | back | prune
 #
 # Standalone commands:
@@ -62,7 +63,7 @@
 # -- Respect a pre-set location (tests point these at a temp dir)
 BOOKMARKS_FILE="${BOOKMARKS_FILE:-${HOME}/.zsh/bookmarks.txt}"
 BOOKMARK_STACK="${BOOKMARK_STACK:-${HOME}/.zsh/bookmark_stack.txt}"
-_BM_RESERVED=(list ls help -h stats check back edit prune tag untag tags scope)
+_BM_RESERVED=(list ls help -h stats check back edit prune tag untag tags scope tabs)
 
 [[ -d "${BOOKMARKS_FILE:h}" ]] || command mkdir -p "${BOOKMARKS_FILE:h}"
 [[ -f "$BOOKMARKS_FILE" ]] || command touch "$BOOKMARKS_FILE"
@@ -333,6 +334,7 @@ bm() {
       untag)     shift; _bm_tag "$1" ""; return $? ;;
       tags)      _bm_tags; return $? ;;
       scope)     shift; _bm_scope "$@"; return $? ;;
+      tabs)      shift; _bm_tabs "$@"; return $? ;;
    esac
 
    if [[ -z "$2" ]]; then
@@ -372,6 +374,11 @@ FILTER / ORGANISE:
   bm tag <name> <a,b>        Set tags           bm untag <name>   Clear tags
   bm tags                    Every tag with its count
   bm scope <name> here|any|<host>
+
+TABS (iTerm2 only):
+  bm tabs <tag>              One tab per bookmark with that tag, each in its folder
+     ... --claude            Also start claude in each tab, named after the bookmark
+     ... --dry               Show what would open, open nothing
 
 MAINTAIN:
   bm stats | check | prune | edit | back | help
@@ -532,6 +539,80 @@ _bm_scope() {
    _bm_validate scope "$scope" || return 1
    _bm_put "$name" "${name}|$(_bm_f "$line" 2)|$(_bm_f "$line" 3)|$(_bm_f "$line" 4)|$(_bm_f "$line" 5)|${scope}" || return 1
    echo "✅ $name scope: $scope"
+}
+
+# ============================================================================
+# Tabs (iTerm2)
+# ============================================================================
+
+# -- One iTerm2 tab per bookmark that has <tag>, each sitting in its folder
+# -- and named after its bookmark. The tabs are added to the window you are
+# -- in. A new window is never opened: one that appears somewhere else on the
+# -- screen is easy to miss.
+# -- Usage: bm tabs <tag> [--claude] [--dry]
+_bm_tabs() {
+   local tag="" run_claude=0 dry=0 a
+   for a in "$@"; do
+      case "$a" in
+         --claude) run_claude=1 ;;
+         --dry)    dry=1 ;;
+         -*)       echo "❌ Unknown option: $a"; return 1 ;;
+         *)        tag="$a" ;;
+      esac
+   done
+   [[ -n "$tag" ]] || { echo "Usage: bm tabs <tag> [--claude] [--dry]"; return 1; }
+
+   # -- Only a folder that exists on this Mac can become a tab here. That
+   # -- also leaves out remote bookmarks: host:/path is not a local folder.
+   local line target
+   local -a names targets
+   while IFS= read -r line; do
+      target="$(_bm_f "$line" 2)"
+      [[ -d "$target" ]] || continue
+      names+=("$(_bm_f "$line" 1)")
+      targets+=("$target")
+   done < <(_bm_rows "$tag" | command sort -t'|' -k1,1)
+
+   (( ${#names} )) || { echo "❌ No bookmark on this Mac has the tag '$tag'. See: bm tags"; return 1; }
+
+   local i
+   if (( dry )); then
+      echo "📋 Would open ${#names} tabs:"
+      for (( i = 1; i <= ${#names}; i++ )); do
+         printf "   %-22s %s\n" "${names[$i]}" "${targets[$i]}"
+      done
+      return 0
+   fi
+
+   # -- From any other terminal this would start iTerm2 and surprise you
+   [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tabs only works from inside iTerm2"; return 1; }
+
+   for (( i = 1; i <= ${#names}; i++ )); do
+      _bm_open_tab "${names[$i]}" "${targets[$i]}" "$run_claude" || { echo "❌ Stopped at '${names[$i]}'"; return 1; }
+   done
+   echo "✅ Opened ${#names} tabs for tag '$tag'"
+}
+
+# -- Open one tab. The name and the command reach AppleScript as arguments.
+# -- They are never pasted into the script text, so a quote in a folder name
+# -- cannot break the script.
+_bm_open_tab() {
+   local name="$1" target="$2" run_claude="$3"
+   local cmd="cd $(_bm_shquote "$target") && clear"
+   (( run_claude )) && cmd+=" && claude --name $(_bm_shquote "$name")"
+   command osascript \
+      -e 'on run argv' \
+      -e '   tell application "iTerm2"' \
+      -e '      tell current window' \
+      -e '         set newTab to (create tab with default profile)' \
+      -e '         tell current session of newTab' \
+      -e '            set name to (item 1 of argv)' \
+      -e '            write text (item 2 of argv)' \
+      -e '         end tell' \
+      -e '      end tell' \
+      -e '   end tell' \
+      -e 'end run' \
+      "$name" "$cmd" > /dev/null
 }
 
 # ============================================================================

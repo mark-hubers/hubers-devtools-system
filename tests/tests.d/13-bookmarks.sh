@@ -204,6 +204,46 @@ test_bookmarks() {
         fail_test "rewrite changed the file mode or left a temp file"
     fi
 
+    ## --- bm tabs: one tab per LOCAL bookmark with the tag (2026-12-22) ---
+    ## A fake osascript first on PATH writes down its arguments, so no tab is
+    ## opened. It has to be on PATH: the code calls `command osascript`.
+    if zsh -c "$prelude
+        export OSA_LOG=\"\$T/osa.log\"
+        mkdir -p \"\$T/bin\" \"\$T/one\" \"\$T/it's two\" \"\$T/untagged\"
+        print -r -- '#!/bin/sh' > \"\$T/bin/osascript\"
+        print -r -- 'printf \"%s\\n\" \"\$@\" >> \"\$OSA_LOG\"' >> \"\$T/bin/osascript\"
+        chmod +x \"\$T/bin/osascript\"; PATH=\"\$T/bin:\$PATH\"
+        bm one \"\$T/one\" --tag grp > /dev/null || exit 1
+        bm two \"\$T/it's two\" --tag grp,x > /dev/null || exit 1
+        bm other \"\$T/untagged\" > /dev/null || exit 1
+        bm far somehost:/srv --tag grp > /dev/null || exit 1
+        ## --dry lists the two local ones and opens nothing
+        out=\$(bm tabs grp --dry) || exit 1
+        [[ \"\$out\" == *one* && \"\$out\" == *two* && \"\$out\" != *far* && \"\$out\" != *other* ]] || exit 1
+        [[ ! -e \"\$OSA_LOG\" ]] || exit 1
+        ## no tag, a tag nobody has, an unknown option: all refused
+        bm tabs > /dev/null 2>&1 && exit 1
+        bm tabs nosuchtag > /dev/null 2>&1 && exit 1
+        bm tabs grp --bogus > /dev/null 2>&1 && exit 1
+        ## outside iTerm2 it refuses and opens nothing
+        TERM_PROGRAM=Apple_Terminal bm tabs grp > /dev/null 2>&1 && exit 1
+        [[ ! -e \"\$OSA_LOG\" ]] || exit 1
+        ## inside iTerm2: two tabs, each with its name and a cd to the quoted folder
+        TERM_PROGRAM=iTerm.app bm tabs grp > /dev/null 2>&1 || exit 1
+        [[ \"\$(grep -c '^on run argv\$' \"\$OSA_LOG\")\" == 2 ]] || exit 1
+        grep -qxF 'one' \"\$OSA_LOG\" || exit 1
+        grep -qxF \"cd '\$T/it'\\\\''s two' && clear\" \"\$OSA_LOG\" || exit 1
+        ## --claude adds a claude start, named after the bookmark
+        : > \"\$OSA_LOG\"
+        TERM_PROGRAM=iTerm.app bm tabs grp --claude > /dev/null 2>&1 || exit 1
+        grep -qF \"&& clear && claude --name 'one'\" \"\$OSA_LOG\" || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm tabs opens one tab per local tagged bookmark, quotes the folder, and --dry opens nothing"
+    else
+        fail_test "bm tabs opened the wrong tabs, or opened one when it should not"
+    fi
+
     ## --- _bm_host folds a macOS "-N" rename back onto a known Mac (2026-12-14) ---
     ## The real _bm_host (no prelude stub). A fake `hostname` first on PATH,
     ## because the code calls `command hostname`, which skips shell functions.
