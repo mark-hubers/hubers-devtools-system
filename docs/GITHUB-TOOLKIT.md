@@ -252,6 +252,12 @@ filesystem (PWD), it survives subshells that don't inherit env vars.
 **Prompt tag:** `_gh_id_prompt_info` emits `[id:<name>]` — wire it into your
 `PROMPT` to see which identity a shell is bound to.
 
+**Powerlevel10k segment:** add `ghid` to `POWERLEVEL9K_LEFT_PROMPT_ELEMENTS` in
+`~/.p10k.zsh` (next to `awsid`). It shows `gh:work` (SSO login, green),
+`gh:work TOKEN` (1Password token, yellow), or `gh:GH_TOKEN!` (red: a GH_TOKEN
+ghid did not set, so gh is not using any identity). Nothing when unbound.
+Parameter tests only, no fork per prompt.
+
 ```bash
 # One-time: seed two identities from your existing global logins
 ghid import personal mark-hubers

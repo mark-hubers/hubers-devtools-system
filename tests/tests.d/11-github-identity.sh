@@ -1036,4 +1036,34 @@ mkdir -p "$GH_ID_HOME/work"; echo Mark-Hubers_alvaria > "$GH_ID_HOME/work/hosts.
     done
     (( ok )) && pass_test "a flag with no value fails fast in import/login/add, no hang (zsh+bash)" \
              || fail_test "a flag with no value hangs or is accepted"
+
+    ## --- prompt_ghid: the right words per state, nothing when unbound (2026-12-21) ---
+    ## p10k is mocked to print its arguments. Words are checked, not only colors.
+    if zsh -c "
+        source \"$source_toolkit_file\"
+        export GH_ID_HOME=\"\$(mktemp -d)/ids\"
+        p10k() { shift; echo \"\$*\"; }
+        unset GH_TOKEN GH_CONFIG_DIR GH_ID_TOKEN_OWNED
+        [[ -z \"\$(prompt_ghid)\" ]] || exit 1                       ## unbound: nothing
+        export GH_CONFIG_DIR=\"\$GH_ID_HOME/work\"
+        [[ \"\$(prompt_ghid)\" == '-f green -t gh:work' ]] || exit 2   ## SSO login
+        export GH_TOKEN=\"\$GH_ID_HOME\" GH_ID_TOKEN_OWNED=123        ## fixture: any non-empty string
+        [[ \"\$(prompt_ghid)\" == '-f yellow -t gh:work TOKEN' ]] || exit 3
+        unset GH_ID_TOKEN_OWNED                                       ## a GH_TOKEN ghid did not set
+        [[ \"\$(prompt_ghid)\" == '-f red -t gh:GH_TOKEN!' ]] || exit 4
+        export GH_CONFIG_DIR=/elsewhere; unset GH_TOKEN               ## not a ghid dir
+        [[ -z \"\$(prompt_ghid)\" ]] || exit 5
+        exit 0
+    "; then
+        pass_test "prompt_ghid shows gh:NAME / gh:NAME TOKEN / gh:GH_TOKEN!, nothing when unbound"
+    else
+        fail_test "prompt_ghid shows the wrong state"
+    fi
+
+    ## --- the toolkit still sources under bash with the zsh-only segment in it ---
+    if bash -c "source \"$source_toolkit_file\" >/dev/null 2>&1 && type ghid >/dev/null"; then
+        pass_test "toolkit still sources under bash with prompt_ghid present"
+    else
+        fail_test "prompt_ghid broke sourcing under bash"
+    fi
 }

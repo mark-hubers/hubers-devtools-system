@@ -881,5 +881,34 @@ _gh_id_help() {
    echo "this also works for fresh subshells (CI, scripts, agents)."
    echo ""
    echo "Prompt tag: _gh_id_prompt_info → [id:<name>]  (wire into your PROMPT)"
+   echo "Powerlevel10k: add 'ghid' to POWERLEVEL9K_LEFT_PROMPT_ELEMENTS in ~/.p10k.zsh"
    _gh_rule
 }
+
+## --------------------------------------------------------------------------
+## zsh-only: prompt_ghid, a Powerlevel10k segment showing which GitHub
+## identity THIS shell is bound to (added 2026-12-21). The words carry the
+## meaning, color only backs them up (Mark's theme is daltonized):
+##   gh:work          green   the identity's own gh login (SSO)
+##   gh:work TOKEN    yellow  its 1Password token (ghid use NAME --token)
+##   gh:GH_TOKEN!     red     a GH_TOKEN ghid did not set. It outranks any
+##                            binding, so gh is NOT using an identity
+## Nothing shown when unbound with no GH_TOKEN (plain global gh).
+## Enable: add `ghid` to POWERLEVEL9K_LEFT_PROMPT_ELEMENTS in ~/.p10k.zsh.
+## Runs on every prompt, so: parameter tests only. No fork, no gh, no op.
+## --------------------------------------------------------------------------
+if [ -n "${ZSH_VERSION:-}" ]; then
+   prompt_ghid() {
+      local name=""
+      case "${GH_CONFIG_DIR:-}" in
+         "$GH_ID_HOME"/*) name="${GH_CONFIG_DIR##*/}" ;;
+      esac
+      if [[ -n "${GH_TOKEN:-}" && -z "${GH_ID_TOKEN_OWNED:-}" ]]; then
+         p10k segment -f red -t "gh:GH_TOKEN!"
+      elif [[ -n "$name" && -n "${GH_TOKEN:-}" ]]; then
+         p10k segment -f yellow -t "gh:$name TOKEN"
+      elif [[ -n "$name" ]]; then
+         p10k segment -f green -t "gh:$name"
+      fi
+   }
+fi
