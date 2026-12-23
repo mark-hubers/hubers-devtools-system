@@ -118,9 +118,15 @@ The auto-attach from 2026-09-09 was removed on Mark's call after it failed on
 | Claude on the Studio from the road | `rclaude studio` (plain tmux over mosh) |
 
 Reaching a Claude session that runs in a plain tab on the other Mac does not need
-tmux: `remoteControlAtStartup` is `true` in `~/.claude/settings.json` on both Macs
-(claude.ai/code or the phone app), or ssh in and run
-`claude --resume --fork-session` in the project folder.
+tmux in the tabs: `remoteControlAtStartup` is `true` in `~/.claude/settings.json`
+on both Macs (claude.ai/code or the phone app).
+
+**A claude started in a plain ssh session cannot log in** (macOS will not let ssh
+read the login keychain; measured 2026-12-23). It can inside a tmux server that
+was born in the desktop session. `hubers-devtools-remote` keeps one such server
+per Mac with a launchd job (`tmux-home`, session `home`, no window). So from a
+terminal: ssh in, `tmux attach -t home`, then `claude --resume --fork-session` in
+the project folder. `tmux-home status` says whether the server is a good door.
 
 `_devtools_tmux-persist.zsh` only defines functions. `tests/test-runner.sh tmux`
 plants the old auto-attach line in a copy and checks that it gets caught.

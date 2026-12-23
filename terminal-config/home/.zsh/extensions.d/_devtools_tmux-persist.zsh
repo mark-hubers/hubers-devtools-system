@@ -30,10 +30,17 @@
 ##   - Claude Code Remote Control. `remoteControlAtStartup` is true in
 ##     ~/.claude/settings.json on both Macs, so a session started in a plain
 ##     tab is reachable at claude.ai/code and in the phone app.
-##   - From a terminal: ssh to the Studio, cd to the project, then
-##     `claude --resume --fork-session`. Fork, because the tab at home still
-##     has the same conversation open.
+##   - From a terminal: ssh to the Studio, `tmux attach -t home`, cd to the
+##     project, then `claude --resume --fork-session`. Inside "home", never in
+##     the bare ssh shell: a claude started in plain ssh cannot read the login
+##     keychain. Fork, because the tab at home still has the same conversation
+##     open.
 ##   - New work from the road: `rclaude studio`.
+##
+## The "home" session lives in ONE tmux server per Mac that a launchd job
+## starts at login (hubers-devtools-remote, bin/tmux-home). That is on purpose
+## and it is not this file's business: it opens no window, and no tab attaches
+## to it unless you type the command.
 ##
 ## NO_TMUX is no longer read by anything here. `bm` still starts its tabs with
 ## NO_TMUX=1 (bookmarks.zsh, _bm_open_tab). That is harmless now.
