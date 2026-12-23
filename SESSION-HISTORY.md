@@ -2,6 +2,133 @@
 
 ---
 
+## 2026-12-23 - `bm` belongs to this project now
+
+Mark, 11:57: "bm is yours now". Until then the `gh_wf_core` session (GHE) wrote
+`bm tabs`, `bm tab` and the tab save and restore, because it needed tabs for the
+GitHub work. Two sessions on one file lost him. From here on this project is the
+only one that edits `terminal-config/home/.zsh/bookmarks.zsh` and
+`tests/tests.d/13-bookmarks.sh`. GHE uses `bm` and reports what it sees.
+
+Start state: `e904b1c`, pushed, the same file on the Studio and the MacBook.
+
+### bm: open items
+
+Mark runs these. Nobody else can. They open and select real iTerm2 tabs.
+- [ ] MARK: one tab the new way: `bm tab gh_runners --claude` (or without
+      `--claude` for a tab with no Claude in it). Proves the plain
+      `create tab`, the "this is a NEW tab" line, and Claude starting. (The first line
+      given to him was `bm tag gh_runners gh,now && bm tabs now --claude`. His
+      answer, 11:57: "how in world i know to do all that?" He is right.)
+- [ ] MARK: the rest: `bm tabs gh --claude`. It skips a folder that has a tab.
+      This is also the first proof of Claude starting in a tab.
+- [ ] MARK: `bm tab gh_broker` as a jump to a tab that is already open.
+- [ ] MARK: `bm tabs save` with the sessions up, then `bm tabs restore` on one tab
+      after he exits Claude in it.
+
+Mine.
+- [ ] The name `bm` gives a new tab does not show. Read 2026-12-23 12:05, no tab
+      opened: iTerm2 has two different things. The tab bar shows the TAB title
+      ("nexus", "jenks", "dev-tools", set by Mark by hand). `bm` sets the SESSION
+      name. Every one of the 13 open tabs reports session name "Shell", also the
+      ones with a title, so "Shell" was never proof the name failed. In iTerm2's
+      scripting dictionary (3.7.10) the tab `title` is read-only, so AppleScript
+      cannot set it. Not known yet: what the tab bar showed on his 08:13 tab, and
+      whether a title escape code typed into the tab sets it. Needs one real tab.
+- [ ] `bm tabs ls` can miss a Claude session. Seen once: tab 15 runs `claude`
+      and `claude agents --json` has no row for its pid, because the chat moved
+      to the background (`/bg` or left arrow on an empty prompt). The tab's record
+      `~/.claude/sessions/<pid>.json` then has `parkedJobId`, the `id` of the
+      background row, and that row has a NEW session id. So `bm tabs save` keeps
+      the old id and `restore` would bring back the chat from before the move.
+      One sighting, on a file layout that is in no doc. Needs a second before
+      any code is built on it.
+- [ ] `bm` saves the wrong folder when CDPATH is set (GHE ran it in a scratch
+      folder). Mark's shells set no CDPATH. Fixed in the working copy
+      2026-12-23 with a test that failed first. Installed on the Studio with
+      `bm tab NAME --claude` the same day. Not committed, not on the MacBook.
+      Trap for the next person: the one-line fix `${target:a}` is wrong. It
+      stores the path with symlinks resolved (`/private/var/...` when the user
+      is in `/var/...`). The fix puts `$PWD` in front by hand, then `:a`. The
+      test pins it, and catches the bare `:a` when it is planted in a copy.
+- [ ] `bm tab` takes about 0.8 s with 13 tabs open (GHE's number; it was 1.9 s).
+- [ ] A timer for `bm tabs save`. Not built. By Mark's rule it is a job under
+      `~/.claude/scheduled/`.
+- [ ] GHE's planted-break list for the bookmark tests lives in a temp folder a
+      reboot clears. A copy is in this session's temp folder. Decide with Mark
+      whether it gets a home in `tests/`.
+
+Mark decides.
+- [x] (2026-12-23) `bm tab NAME --claude`: one folder, one tab, with Claude.
+      Built on his "yes build bm tab NAME --claude". No tab in the folder: a
+      new tab with Claude. A tab at a shell prompt: go there and type the
+      start. Claude already runs there: go there, type nothing. Anything else
+      runs there: go there, type nothing, say so. Installed on the Studio.
+      Not committed, not on the MacBook. Not run against a real tab.
+- [ ] The Claude session does not keep the bookmark's name. `bm` passes
+      `claude --name <bookmark>` and Claude takes it. Then the Caliber brief
+      hook (`~/.claude/hooks/caliber-brief.py`, "Session title = project")
+      renames the session to the project on its first prompt. Measured
+      2026-12-23 with one throwaway session: `zz-bm-nametest` before the first
+      prompt, `DEVTOOLS` after, `nameSource` peer then hook. From the hook's
+      own map, a Claude in every one of the 16 `gh` bookmark folders is named
+      `GHE`. The fix is in the hook, which is the ACE project's, not this
+      one: keep a name that was given, set the project only when none was.
+      Mark, same day: yes, change it, work with the main Claude session, and
+      "all the gh things are GH and the sub-subject too". Read the same day:
+      only that hook writes a session title and nothing reads one; the chat DB
+      labels a session by the folder it started in, and the rules load by the
+      project key from the folder. So the title looks like display only.
+      Asked CLAUDE-HOME (owns the hook) and GHE (knows the gh layout). The hook
+      file is `~/git/mhubers/ace2/caliber/spikes/hooks/caliber-brief.py`. Not
+      edited from here.
+      Both answered the same day. They agree: the title is display and the
+      address for messages between sessions, nothing else reads it; name a
+      session after its bookmark, which is its folder; the project key stays
+      `GHE` so the work rules keep loading by folder. CLAUDE-HOME will make the
+      hook change in its own session on Mark's word (he may have to type
+      `caliber self caliber` there first). Nothing for `bm` to change unless he
+      picks the env-var route.
+      BUILT the same day by CLAUDE-HOME on Mark's word to it ("yes build the
+      session-name rule first"): a given name stays; with none, the project key
+      at a listed folder and the start folder's own name below one. Not
+      committed in ace2 yet. Live check run from here with throwaway `--bg`
+      sessions: `--name zz-bm-nametest` in the top folder stayed (it became
+      DEVTOOLS before the change), a name in a sub-folder stayed, and no name in
+      `tests/` became `tests`. NOT measured: an interactive `claude --name`,
+      which is what `bm` types into a tab. His first `bm tab NAME --claude` is
+      that proof: read `~/.claude/sessions/<pid>.json` for the tab's pid after
+      its first prompt and tell CLAUDE-HOME.
+      Still open, Mark's call, CLAUDE-HOME's fix: group GH in the chat DB at
+      search time (8 folder labels hold GH work today).
+- [ ] `rclaude <host> -j` lists a background row that never got a prompt as
+      a session to join. Seen 2026-12-23: two `claude bg-spare` rows made by the
+      background supervisor (state blocked, job file intent empty, detail
+      "(idle — send a prompt to start)"), both with folder `gh_wf_core` though
+      nothing was started there. One carried the name of a test session of
+      mine. So `cwd` on a background row does not say where the work is. Fix in
+      `hubers-devtools-remote/bin/rclaude`: leave such a row out. Not built.
+      A guess of mine that did not hold: that a message sent to the session in
+      that folder makes the job record. Two jobs sat next to two sends, but a
+      third send made none, and over a dozen other sends that day made none.
+      GHE's lead is better and unchecked: a spare is replaced the moment one is
+      used up (shown for 15:23), so look for what used a spare at 11:09:40.
+- [ ] Two bookmarks start with gh and point at CODE repos, not task folders:
+      `gh-broker` (scrm-core-gh-broker) and `ghe-runners` (scrm-core-gh-runners).
+      `bm tab gh-broker --claude` would start a session in a code repo, one
+      character off `gh_broker`. GHE says Mark has an open item to rename them.
+- [ ] The `Co-Authored-By` line. The six commits of 2026-12-23 have it, the
+      ones before that day have none. Keep, or stop adding it.
+- [ ] Split `bookmarks.zsh` into a store-and-jump file and a tabs file.
+- [ ] `bm` opening into tmux, if he still wants it. tmux is opt-in since
+      2026-12-23, so this is a new question and not the old plan.
+
+Closed, so nobody reopens them: one function for `_bm_f` and `_bm_tab_f` (no;
+`_bm_tab_f` keeps a `|` that is inside a folder name), and a cached host name
+(no; after the one-pass list a command asks 3 times, and a cache can go stale).
+
+---
+
 ## 2026-09-21/22 - awsid design review (5 reviewers), and the SCRM access-roles plan
 
 Session c978c73d, 2h 56m, save point #1. Ran alongside the session that wrote the 09-22 entry below; that one committed the awsid `-ro` fix and installed on the work Mac.

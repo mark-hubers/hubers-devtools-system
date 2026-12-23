@@ -46,6 +46,30 @@ test_bookmarks() {
         fail_test "bm mangled a path with spaces, & or backslash"
     fi
 
+    ## --- a relative folder is looked up HERE, never through CDPATH ---
+    ## With CDPATH set, `cd proj` goes to a `proj` under a CDPATH folder when
+    ## there is none here, so the save used to store a folder the user never
+    ## named. The three saves after it pin what must not change: a relative
+    ## folder, one with `..` in it, and a symlink (kept as typed, not resolved).
+    if zsh -c "$prelude
+        mkdir -p \"\$T/elsewhere/proj\" \"\$T/here/sub\"
+        ln -s \"\$T/here/sub\" \"\$T/here/link\"
+        cd \"\$T/here\"; CDPATH=\"\$T/elsewhere\"
+        bm p2 proj > /dev/null 2>&1 && exit 1
+        [[ -z \"\$(_bm_get p2)\" ]] || exit 1
+        bm p3 sub > /dev/null || exit 1
+        [[ \"\$(_bm_get p3 | cut -d'|' -f2)\" == \"\$T/here/sub\" ]] || exit 1
+        bm p4 ../here/sub > /dev/null || exit 1
+        [[ \"\$(_bm_get p4 | cut -d'|' -f2)\" == \"\$T/here/sub\" ]] || exit 1
+        bm p5 link > /dev/null || exit 1
+        [[ \"\$(_bm_get p5 | cut -d'|' -f2)\" == \"\$T/here/link\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm saves a relative folder from here, not from CDPATH; .. and symlinks as before"
+    else
+        fail_test "bm saved a folder found through CDPATH, or changed how a relative folder is stored"
+    fi
+
     ## --- record validation: | newline tab in tag/rename/scope are refused ---
     if zsh -c "$prelude
         bm t / > /dev/null || exit 1
@@ -409,6 +433,62 @@ test_bookmarks() {
         pass_test "bm tab selects the open tab and names bm tabs when given its word; bm tabs ls shows Claude's status; save keeps sessions across a reboot; restore gives each tab its own and types nothing unsafe"
     else
         fail_test "bm tab, bm tabs ls, save or restore is wrong"
+    fi
+
+    ## --- bm tab NAME --claude: one folder, one tab, with Claude (2026-12-23) ---
+    ## Four cases, by what is in the bookmark's folder: no tab (open one and
+    ## start Claude), a tab at a shell prompt (go there and type the start),
+    ## a tab where Claude runs (go there, type nothing), a tab that runs
+    ## something else (go there, type nothing, say so, fail).
+    ## In the log a typed line follows its tty; a select ends with its tty.
+    if zsh -c "$prelude$fake_iterm
+        mkdir -p \"\$T/one\" \"\$T/three\"
+        bm one \"\$T/one\" > /dev/null || exit 1
+        bm three \"\$T/three\" > /dev/null || exit 1
+        typed() { grep -A1 -xF \"\$1\" \"\$OSA_LOG\" | grep -qxF \"\$2\"; }
+        ## no tab in the folder: a new tab, and the line typed into it starts Claude
+        bm tab three --claude > /dev/null || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three) && claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        ## the option may come first
+        : > \"\$OSA_LOG\"
+        bm tab --claude three > /dev/null || exit 1
+        grep -qF \"claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        ## a tab at a shell prompt: selected, and the start is typed into THAT tab
+        print -r -- \"w|1|/dev/ttys001|zsh|\$T/one\" > \"\$OSA_OPEN\"
+        : > \"\$OSA_LOG\"
+        out=\$(bm tab one --claude) || exit 1
+        grep -q 'tell tab tabNumber of w to select' \"\$OSA_LOG\" || exit 1
+        typed /dev/ttys001 \"claude --name 'one'\" || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" && exit 1
+        [[ \"\$out\" == *'Started Claude'* ]] || exit 1
+        ## without --claude nothing is typed into it
+        : > \"\$OSA_LOG\"
+        bm tab one > /dev/null || exit 1
+        grep -qF 'claude' \"\$OSA_LOG\" && exit 1
+        ## Claude already runs there: selected, nothing typed, still a success
+        print -r -- \"w|1|/dev/ttys001|claude|\$T/one\" > \"\$OSA_OPEN\"
+        : > \"\$OSA_LOG\"
+        out=\$(bm tab one --claude) || exit 1
+        grep -q 'tell tab tabNumber of w to select' \"\$OSA_LOG\" || exit 1
+        grep -qF 'claude --name' \"\$OSA_LOG\" && exit 1
+        [[ \"\$out\" == *'already runs'* ]] || exit 1
+        ## something else runs there: selected, nothing typed, it says what, and fails
+        print -r -- \"w|1|/dev/ttys001|vim|\$T/one\" > \"\$OSA_OPEN\"
+        : > \"\$OSA_LOG\"
+        out=\$(bm tab one --claude 2>&1) && exit 1
+        grep -q 'tell tab tabNumber of w to select' \"\$OSA_LOG\" || exit 1
+        grep -qF 'claude --name' \"\$OSA_LOG\" && exit 1
+        [[ \"\$out\" == *vim* ]] || exit 1
+        ## an option it does not know: refused before iTerm2 is asked anything
+        : > \"\$OSA_LOG\"
+        bm tab one --bogus > /dev/null 2>&1 && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm tab NAME --claude starts Claude in a new tab or at a shell prompt, and types nothing into a tab that is busy"
+    else
+        fail_test "bm tab NAME --claude started Claude in the wrong place, or typed into a busy tab"
     fi
 
     ## --- the list and the menu: group, mark and order for every kind of row (2026-12-23) ---

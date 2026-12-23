@@ -16,7 +16,8 @@
 #   bm tabs <tag> [--claude | --continue] [--dry]
 #                             One iTerm2 tab per bookmark with that tag; a
 #                             folder that already has a tab is skipped
-#   bm tab <name>             Go to the iTerm2 tab already in that folder
+#   bm tab <name> [--claude]  Go to the iTerm2 tab already in that folder,
+#                             or open one. --claude also starts claude in it
 #                             (tab = one bookmark's tab. tabs = all of them)
 #   bm tabs ls                Every open tab: what runs in it, and where it is
 #   bm tabs save              Remember which Claude session runs in which tab
@@ -413,6 +414,8 @@ FILTER / ORGANISE:
 TABS (iTerm2 only):
   bm tab <name>              Go to the tab already in that bookmark's folder
                              (opens one if there is none)
+     ... --claude            Also start claude in it, named after the bookmark.
+                             Skipped when claude already runs there
                              tab = one bookmark's tab. tabs = all of them, or a tag
   bm tabs ls                 Every open tab: what runs in it, and where it is
                              claude column: busy = working, idle = waiting for you
@@ -488,7 +491,15 @@ _bm_save() {
          target="$(pwd)"
       else
          target="${target/#\~/$HOME}"
-         target="$(cd "$target" 2>/dev/null && pwd || echo "$target")"
+         # -- Absolute from HERE, with no cd. `cd` also looks under every
+         # -- CDPATH folder, so a name with no folder here used to save a
+         # -- folder somewhere else.
+         # -- $PWD is put in front by hand. A bare ${target:a} asks the
+         # -- system where we are and gets the path with symlinks resolved
+         # -- (/private/var/... for /var/...), not the path the user is in.
+         # -- On a path that is already absolute, :a only tidies . and ..
+         [[ "$target" == /* ]] || target="$PWD/$target"
+         target="${target:a}"
       fi
       if [[ ! -d "$target" ]]; then
          echo "❌ Directory not found: $target"
@@ -739,6 +750,20 @@ _bm_has_chat() {
    (( ${#chats} ))
 }
 
+# -- The command that starts Claude for a bookmark. <start> is "new" for a
+# -- new claude named after the bookmark, or "continue" for the folder's
+# -- last chat. A folder with no saved chat gets a new one, so no tab is
+# -- left sitting at an error. One place, because a new tab and a tab that
+# -- is already open must be started the same way.
+_bm_claude_cmd() {
+   local name="$1" target="$2" start="$3"
+   if [[ "$start" == "continue" ]] && _bm_has_chat "$target"; then
+      print -r -- "claude --continue"
+   else
+      print -r -- "claude --name $(_bm_shquote "$name")"
+   fi
+}
+
 # -- Open one tab. <start> says what runs in it: nothing, "new" for a new
 # -- claude named after the bookmark, or "continue" for the folder's last
 # -- chat. A folder with no saved chat gets a new one, so no tab is left
@@ -758,11 +783,7 @@ _bm_open_tab() {
    local name="$1" target="$2" start="$3"
    local hello="bm: this is a NEW tab, opened for $name. The tab you were in is still open."
    local cmd="cd $(_bm_shquote "$target") && echo $(_bm_shquote "$hello")"
-   if [[ "$start" == "continue" ]] && _bm_has_chat "$target"; then
-      cmd+=" && claude --continue"
-   elif [[ -n "$start" ]]; then
-      cmd+=" && claude --name $(_bm_shquote "$name")"
-   fi
+   [[ -n "$start" ]] && cmd+=" && $(_bm_claude_cmd "$name" "$target" "$start")"
    command osascript \
       -e 'on run argv' \
       -e '   tell application "iTerm2"' \
@@ -866,10 +887,24 @@ _bm_name_for_folder() {
 # -- Go to the iTerm2 tab that already sits in a bookmark's folder. With 15
 # -- tabs open, finding the right one by eye is the slow part. When no tab
 # -- is in the folder, a new one is opened there.
-# -- Usage: bm tab <name>
+# -- With --claude the tab also gets Claude, named after the bookmark:
+# --   no tab in the folder        a new tab, and Claude starts in it
+# --   a tab at a shell prompt     go there, and the start is typed into it
+# --   a tab where Claude runs     go there, nothing is typed
+# --   a tab that runs anything else (an editor, tmux): go there, nothing is
+# --   typed, and it says so. A line typed into a running program lands in
+# --   that program, not in a shell.
+# -- Usage: bm tab <name> [--claude]
 _bm_tab() {
-   local name="$1"
-   [[ -n "$name" ]] || { echo "Usage: bm tab <name>"; return 1; }
+   local name="" start="" a
+   for a in "$@"; do
+      case "$a" in
+         --claude) start="new" ;;
+         -*)       echo "❌ Unknown option: $a"; return 1 ;;
+         *)        name="$a" ;;
+      esac
+   done
+   [[ -n "$name" ]] || { echo "Usage: bm tab <name> [--claude]"; return 1; }
    [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tab only works from inside iTerm2"; return 1; }
 
    local line target
@@ -893,11 +928,32 @@ _bm_tab() {
       [[ "$(_bm_tab_f "$row" 5)" == "$target" ]] || continue
       _bm_select_tab "$(_bm_tab_f "$row" 3)" || { echo "❌ Could not switch to tab $(_bm_tab_f "$row" 2)"; return 1; }
       echo "✅ $name is tab $(_bm_tab_f "$row" 2)"
+      [[ -n "$start" ]] || return 0
+      # -- The same test `bm tabs restore` uses before it types into a tab
+      local job
+      job="$(_bm_tab_f "$row" 4)"
+      case "$job" in
+         claude*)
+            echo "   Claude already runs in it"
+            ;;
+         zsh|-zsh|bash|-bash)
+            _bm_type_in_tab "$(_bm_tab_f "$row" 3)" "$(_bm_claude_cmd "$name" "$target" "$start")" || { echo "❌ Could not type into that tab"; return 1; }
+            echo "   Started Claude in it"
+            ;;
+         *)
+            echo "❌ It runs $job, so Claude was not started. Start it there yourself: claude"
+            return 1
+            ;;
+      esac
       return 0
    done
 
-   _bm_open_tab "$name" "$target" "" || { echo "❌ Could not open a tab for '$name'"; return 1; }
-   echo "✅ No tab was in $name, so a new one is open"
+   _bm_open_tab "$name" "$target" "$start" || { echo "❌ Could not open a tab for '$name'"; return 1; }
+   if [[ -n "$start" ]]; then
+      echo "✅ No tab was in $name, so a new one is open, with Claude"
+   else
+      echo "✅ No tab was in $name, so a new one is open"
+   fi
 }
 
 # -- Every open tab: its number, what runs in it, Claude's word for the
