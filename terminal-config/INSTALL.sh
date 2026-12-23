@@ -169,7 +169,8 @@ if [[ -f home/zshenv.block ]]; then
   unset _zenv_begin _zenv_end _zenv_new
 fi
 
-# tmux config (persistent iTerm2 sessions - see _devtools_tmux-persist.zsh)
+# tmux config (for tat, tstudio and rclaude. tmux is opt-in: no tab starts it
+# by itself - see _devtools_tmux-persist.zsh)
 if [ -f home/.tmux.conf ]; then
   if [ -f ~/.tmux.conf ] && ! cmp -s home/.tmux.conf ~/.tmux.conf; then
     cp ~/.tmux.conf ~/.tmux.conf.backup.$(date +%Y%m%d-%H%M%S)

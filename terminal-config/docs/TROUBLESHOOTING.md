@@ -6,6 +6,23 @@ Common issues and how to fix them.
 
 ## 🚨 "Command not found" Errors
 
+### A tool was just updated and this tab still runs the old one
+
+Example, 2026-12-22: `bm go gh_runners` said `Directory not found: gh_runners`.
+The new `bm` was on disk. The tab had started before it.
+
+**Cause:** A shell reads its files once, when the tab starts.
+
+**Fix:** Nothing, for a tab started after 2026-12-22. It loads a changed file by
+itself at the next command and prints `-INFO- reloaded <file> (changed on disk)`.
+
+For a tab that started before that, once:
+```bash
+reload
+```
+
+To turn the auto-reload off in one tab: `DEVTOOLS_NO_AUTORELOAD=1`
+
 ### favedit: command not found
 
 **Cause:** The favorites.zsh toolkit isn't loaded yet.

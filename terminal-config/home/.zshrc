@@ -251,7 +251,14 @@ if [[ "$TERM_PROGRAM" == "iTerm.app" ]] || [[ -n "$ITERM_SESSION_ID" ]]; then
     [[ -f ~/.iterm2_shell_integration.zsh ]] && source ~/.iterm2_shell_integration.zsh
 
     unalias imgcat 2>/dev/null
-    imgcat() {
+    # -- `function imgcat`, not `imgcat()`, here and in the else branch. iTerm2's
+    # -- shell integration defines an ALIAS named imgcat. zsh parses this whole
+    # -- if/else before it runs any of it, so the unalias above has not run yet
+    # -- when the definitions are read, and `imgcat()` then fails with "defining
+    # -- function based on alias" and .zshrc STOPS here (rc 126). That broke
+    # -- every second load, so the `reload` alias never reached the extensions
+    # -- (found 2026-12-22). The `function` form is not alias-expanded.
+    function imgcat {
         [[ -x ~/.iterm2/imgcat ]] && ~/.iterm2/imgcat "$@" || echo "Run: brew install imgcat"
     }
     title() { echo -ne "\033]0;$*\007"; }
@@ -281,7 +288,7 @@ if [[ "$TERM_PROGRAM" == "iTerm.app" ]] || [[ -n "$ITERM_SESSION_ID" ]]; then
     }
 else
     export ITERM2_DETECTED=0
-    imgcat() { echo "Requires iTerm2"; }
+    function imgcat { echo "Requires iTerm2"; }
     badge() { :; }
     clearbadge() { :; }
 fi

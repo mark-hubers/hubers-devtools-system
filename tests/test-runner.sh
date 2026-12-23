@@ -61,6 +61,7 @@ run_all_tests() {
               test_github_toolkit test_github_identity \
               test_github_properties_rulesets test_bookmarks \
               test_aws_identity test_awsid_mint test_zshenv \
+              test_tmux_gateway test_autoreload \
               test_github_toolkit_integration; do
         run_test_fn "$fn"
     done
@@ -130,6 +131,12 @@ run_single_test() {
         zshenv|env)
             test_zshenv
             ;;
+        tmux|gateway|tmux-gateway)
+            test_tmux_gateway
+            ;;
+        autoreload|reload)
+            test_autoreload
+            ;;
         github-live|gh-live|github-integration)
             test_github_toolkit_integration
             ;;
@@ -148,6 +155,8 @@ run_single_test() {
             echo "  properties  - ghprop / ghruleset / ghaudit fronting (offline)"
             echo "  bookmarks   - bm save/jump/tag/scope/remote/migration (offline, temp file)"
             echo "  conflicts   - alias/function clashes, cross-file alias overrides (installed files)"
+            echo "  tmux        - tmux is opt-in: a new tab starts none, tat starts one (private tmux server + installed shell)"
+            echo "  autoreload  - a changed ~/.zsh file reaches running shells (temp tree + installed-files contract)"
             echo "  github      - GitHub CLI toolkit"
             echo "  github-live - GitHub toolkit live integration checks (opt-in)"
             echo ""

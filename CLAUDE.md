@@ -68,6 +68,63 @@ All scripts use `#!/bin/zsh` (not bash). Key differences:
 - `${0:a:h}` for script directory (instead of `BASH_SOURCE`)
 - Avoid reserved variable names: `status`, `path`, `prompt`
 
+## Running Shells Reload Changed Files (2026-12-22)
+
+`~/.zsh/functions.d/_devtools_autoreload.zsh` hooks `preexec` and `precmd` in every
+interactive shell. When a file that shell loaded changes on disk, the next command
+loads that one file again and prints one line:
+
+```
+-INFO- reloaded bookmarks.zsh (changed on disk)
+```
+
+So after `./setup.sh --yes`, or a copy into `~/.zsh`, open tabs get the new code at
+their next command. No `source`, no new tab.
+
+| Fact | Detail |
+|---|---|
+| Watched | What the shell loaded: top-level `~/.zsh/*.zsh` that own a function, and `aliases.d`, `functions.d`, `previews`, `extensions.d`, `github-toolkit.d` |
+| Not watched | `~/.zshrc`, `~/.zshrc_local`, `local/`, data files. `path.d` gets a notice only |
+| Same bytes, new mtime | Not a reload. The installer rewrites unchanged files |
+| Does not parse | Not loaded. One `-WARNING-`, the tab keeps the old version |
+| Off switch | `DEVTOOLS_NO_AUTORELOAD=1`, in the environment or set in the tab |
+| Cost, measured | 16 ms once per new shell, 0.83 ms per check, two checks per command |
+
+**It is not a new shell.** A function or alias removed from a file stays defined in
+old tabs. `VAR="${VAR:-default}"` keeps the old value. `zsh -n` does not catch a file
+that parses but calls something not written yet. For a `.zshrc` change, or to be
+sure, type `reload` or open a new tab.
+
+**A tab that started before the hook was installed has no hook.** Type `reload` in
+it once.
+
+**Rule for every file in `~/.zsh`:** sourcing it a second time, alone, prints nothing
+and does not take over a name another file owns. A startup-only action tests
+`$_DEVTOOLS_RELOADING`, which is set while the hook sources a file. No file needs
+it today. `tests/test-runner.sh autoreload` runs the installed hook over every
+installed file and fails on a file that breaks this.
+
+## tmux Is Opt-In (2026-12-23)
+
+A new iTerm2 tab is a plain shell. Nothing in `~/.zsh` starts tmux by itself.
+The auto-attach from 2026-09-09 was removed on Mark's call after it failed on
+11-02, 12-22 and 12-23. Do not put it back.
+
+| Want | Command |
+|---|---|
+| A local session with native iTerm2 tabs | `tat <name>` |
+| The same on the Studio, over ssh | `tstudio <name>` |
+| List sessions here or on another Mac | `tls [host]` |
+| Claude on the Studio from the road | `rclaude studio` (plain tmux over mosh) |
+
+Reaching a Claude session that runs in a plain tab on the other Mac does not need
+tmux: `remoteControlAtStartup` is `true` in `~/.claude/settings.json` on both Macs
+(claude.ai/code or the phone app), or ssh in and run
+`claude --resume --fork-session` in the project folder.
+
+`_devtools_tmux-persist.zsh` only defines functions. `tests/test-runner.sh tmux`
+plants the old auto-attach line in a copy and checks that it gets caught.
+
 ## Testing Changes
 
 After editing source files:

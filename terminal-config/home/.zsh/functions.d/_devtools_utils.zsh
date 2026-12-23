@@ -45,7 +45,11 @@ myip() {
 }
 
 alias ip4='curl -s -4 ifconfig.me; echo'
-alias localip='ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1'
+# -- `localip` lives in network-toolkit.zsh. The copy that was here never took
+# -- effect: network-toolkit loads later and its alias won (measured
+# -- 2026-12-22). It was removed because a reload of THIS file alone brought
+# -- the losing copy back. The removed text was:
+# --   ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1
 
 # ============================================================================
 # Weather
@@ -90,7 +94,9 @@ alias notes-edit='${EDITOR:-vim} ~/notes.txt'
 # ============================================================================
 # -- port and killport live in network-toolkit.zsh (interactive versions).
 # -- Duplicate copies were removed from here 2026-09-19.
-alias ports='lsof -i -P -n | grep LISTEN'
+# -- `ports` too, 2026-12-22: network-toolkit.zsh does `unalias ports` and
+# -- defines the function, so this alias was dead in every shell. A reload of
+# -- this file alone brought it back, and an alias wins over a function.
 
 # ============================================================================
 # Search & Find (ripgrep wrappers)
