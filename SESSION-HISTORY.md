@@ -14,6 +14,16 @@ Start state: `e904b1c`, pushed, the same file on the Studio and the MacBook.
 
 ### bm: open items
 
+FIRST REAL TAB, 2026-12-23 16:40, run from this session on Mark's "do what u
+need now": `bm tab gh_runners --claude`. Tab 14 opened in the folder, Claude
+runs in it, `bm tabs ls` shows "14 claude idle gh_runners". The session is
+named `gh_runners`, nameSource `user`, before its first prompt. The tab that
+was in front was selected again by its tty (a real `_bm_select_tab`), 1.1 s
+away in all. So the plain `create tab`, Claude starting in a new tab, and a
+real select are proven. Still not proven: typing into a tab that is already
+open, `bm tabs TAG` on many folders, save and restore, and whether the "this is
+a NEW tab" line can be seen once Claude takes the screen.
+
 Mark runs these. Nobody else can. They open and select real iTerm2 tabs.
 - [ ] MARK: one tab the new way: `bm tab gh_runners --claude` (or without
       `--claude` for a tab with no Claude in it). Proves the plain
@@ -35,6 +45,19 @@ Mine.
       scripting dictionary (3.7.10) the tab `title` is read-only, so AppleScript
       cannot set it. Not known yet: what the tab bar showed on his 08:13 tab, and
       whether a title escape code typed into the tab sets it. Needs one real tab.
+      MEASURED on the real tab of 16:40 (tab 14, ttys001): the bar says "Shell".
+      `bm`'s name DID land: iTerm2's variable `session.autoName` is
+      `gh_runners`. The bar shows `tab.title`, which is `tab.titleOverride`
+      when Mark typed a title (his gh_wf_core tab has it) and else
+      `session.name`, and `session.name` is "Shell" on every tab because both
+      profiles have "Title Components" 0, nothing ticked. Tried on that tab and
+      none moved the bar: title codes OSC 0, 1 and 2 written to its tty,
+      AppleScript `set name` again, and `set variable named
+      "tab.titleOverride"` (refused: "Only user variables may be set").
+      So `bm` cannot fix this. The likely fix is one iTerm2 setting, Mark's to
+      make: Settings, Profiles, General, Title, tick "Session Name". NOT tried:
+      it changes his profile. If it works, a tab with no hand-typed title shows
+      its name, and a hand-typed title still wins.
 - [ ] `bm tabs ls` can miss a Claude session. Seen once: tab 15 runs `claude`
       and `claude agents --json` has no row for its pid, because the chat moved
       to the background (`/bg` or left arrow on an empty prompt). The tab's record
