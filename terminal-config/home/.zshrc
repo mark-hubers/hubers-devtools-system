@@ -182,9 +182,15 @@ export FZF_ALT_C_COMMAND='fd --type d --hidden --follow --exclude .git'
 
 # Catppuccin Mocha theme
 export FZF_DEFAULT_OPTS="--preview-window=right:60%:wrap --ansi --height 60% --layout=reverse --border --inline-info \
---color=bg+:#313244,bg:#1e1e2e,spinner:#f5e0dc,hl:#f38ba8 \
---color=fg:#cdd6f4,header:#f38ba8,info:#cba6f7,pointer:#f5e0dc \
---color=marker:#f5e0dc,fg+:#cdd6f4,prompt:#cba6f7,hl+:#f38ba8"
+--color=bg+:#ffd700,bg:#1e1e2e,spinner:#f5e0dc,hl:#f38ba8 \
+--color=fg:#cdd6f4,header:#f38ba8,info:#cba6f7,pointer:#af0000 \
+--color=marker:#f5e0dc,fg+:#000000,prompt:#cba6f7,hl+:#af0000 \
+--pointer=▶ --gutter=' '"
+# -- ACCESSIBILITY (2026-12-23): the SELECTED line is black on gold, 15:1.
+# -- It was bg+:#313244 on bg:#1e1e2e, which is 1.30:1, with the same text
+# -- colour as every other line. Mark could not see which line the arrow keys
+# -- were on. Blue is not an option for him. Do not theme this back to a
+# -- low-contrast palette. The same colours are given to fzf-tab below.
 
 export FZF_CTRL_T_OPTS="--preview 'bat --color=always --style=numbers --line-range=:500 {}'"
 export FZF_ALT_C_OPTS="--preview 'eza --icons --git --color=always {}'"
@@ -197,6 +203,10 @@ zstyle ':completion:*' menu yes select
 zstyle ':completion:*' matcher-list '' 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}'
 zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 zstyle ':fzf-tab:*' switch-group ',' '.'
+# -- fzf-tab does not read FZF_DEFAULT_OPTS (its use-fzf-default-opts is off),
+# -- so the Tab menu had fzf's built-in dark theme: selected line 1.59:1 on
+# -- black. Same black-on-gold selected line as FZF_DEFAULT_OPTS above.
+zstyle ':fzf-tab:*' fzf-flags '--color=bg+:#ffd700,fg+:#000000,hl+:#af0000,pointer:#af0000' '--pointer=▶' '--gutter= '
 
 zstyle ':fzf-tab:*' fzf-preview \
   'if [ -f $realpath ]; then

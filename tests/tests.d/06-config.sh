@@ -58,4 +58,38 @@ test_config() {
     if has_command gh; then
         assert_file_exists "$HOME/.zsh/github-cli-toolkit.zsh" "GitHub CLI toolkit loaded"
     fi
+
+    # -- The Tab key must reach fzf-tab (the pick menu with a selected line).
+    # -- 2026-12-23: fzf's installer had appended `source ~/.fzf.zsh` below the
+    # -- PRESERVE marker. That loaded fzf's shell integration a second time,
+    # -- after fzf-tab, and took Tab back: `bm go gh<Tab>` showed a plain list
+    # -- and the arrow keys selected nothing. Nothing failed, so nothing told us.
+    if [[ -d "$HOME/.oh-my-zsh/custom/plugins/fzf-tab" ]] && has_command fzf; then
+        local tab_bound planted
+        # -- match anywhere on the line: iTerm2's shell integration prints
+        # -- escape sequences with no newline in front of the first output
+        tab_bound=$(zsh -ic 'print -r -- "TABKEY=$(bindkey "^I")"' 2>/dev/null | grep -a -o 'TABKEY=.*' | tail -1)
+        if [[ "$tab_bound" == *fzf-tab-complete* ]]; then
+            pass_test "Tab is bound to fzf-tab-complete in an interactive shell"
+        else
+            fail_test "Tab is not bound to fzf-tab-complete (got: ${tab_bound:-nothing}). Something loads fzf's shell integration after fzf-tab; look below '# PRESERVE BELOW' in ~/.zshrc"
+        fi
+
+        # -- planted fault: load fzf's integration once more, as the stray
+        # -- line did, and make sure this check would have seen it
+        planted=$(zsh -ic 'source <(fzf --zsh) 2>/dev/null; print -r -- "TABKEY=$(bindkey "^I")"' 2>/dev/null | grep -a -o 'TABKEY=.*' | tail -1)
+        if [[ -n "$planted" && "$planted" != *fzf-tab-complete* ]]; then
+            pass_test "planted fault: a second load of fzf's integration is caught"
+        else
+            fail_test "planted fault NOT caught: Tab still reads '${planted:-nothing}' after a second fzf load, so the check above proves nothing"
+        fi
+
+        if grep -qE '^[[:space:]]*\[[[:space:]]+-f[[:space:]]+~/\.fzf\.zsh' "$HOME/.zshrc"; then
+            fail_test "~/.zshrc sources ~/.fzf.zsh again. Run terminal-config/INSTALL.sh --yes to drop the line"
+        else
+            pass_test "~/.zshrc does not load ~/.fzf.zsh a second time"
+        fi
+    else
+        skip_test "fzf-tab or fzf not installed: Tab binding not checked"
+    fi
 }

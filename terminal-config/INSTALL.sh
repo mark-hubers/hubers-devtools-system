@@ -89,6 +89,12 @@ fi
 OBSOLETE_PATTERNS=(
     '^[[:space:]]*(\.|source)[[:space:]]+.*libexec/asdf\.sh'  # asdf.sh - removed in asdf 0.16+ (matches brew --prefix and full-path forms)
     '^[[:space:]]*#[[:space:]]*asdf version manager[[:space:]]*$'  # orphaned comment for the above
+    # -- fzf's own installer appends this line. It loads fzf's shell integration
+    # -- a SECOND time, after fzf-tab, and takes the Tab key back: Tab then shows
+    # -- a plain list with no selected line instead of the fzf-tab pick menu
+    # -- (found 2026-12-23; ~/.fzf.zsh was written 2026-12-22). The oh-my-zsh
+    # -- `fzf` plugin already loads the integration, so Ctrl-R and Ctrl-T stay.
+    '^[[:space:]]*\[[[:space:]]+-f[[:space:]]+~/\.fzf\.zsh[[:space:]]+\][[:space:]]*&&[[:space:]]*(\.|source)[[:space:]]+~/\.fzf\.zsh[[:space:]]*$'
 )
 if [[ -n "$PRESERVED_CONTENT" ]]; then
     for pat in "${OBSOLETE_PATTERNS[@]}"; do
