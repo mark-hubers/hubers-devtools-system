@@ -24,6 +24,14 @@ real select are proven. Still not proven: typing into a tab that is already
 open, `bm tabs TAG` on many folders, save and restore, and whether the "this is
 a NEW tab" line can be seen once Claude takes the screen.
 
+Same day, 17:05: his first own try was `bm tab gh_runners,` and it said "not
+found". The comma came from my reply, where it followed the command in a
+sentence. Lesson for whoever writes to him: a command goes alone in a code
+block, with nothing after it. And `bm tab` and a plain `bm <name>` now read a
+name with a trailing , . ; or : as the bookmark when the name as typed does not
+exist, and say so ("'gh_runners,' read as 'gh_runners'"). Installed on the
+Studio. Not committed, not on the MacBook.
+
 Mark runs these. Nobody else can. They open and select real iTerm2 tabs.
 - [ ] MARK: one tab the new way: `bm tab gh_runners --claude` (or without
       `--claude` for a tab with no Claude in it). Proves the plain

@@ -198,6 +198,21 @@ _bm_exists() {
    [[ -n "$(_bm_get "$1" all)" ]]
 }
 
+# -- Print the name to look up. A name copied out of a sentence comes with
+# -- the comma or period that followed it (`bm tab gh_runners,` 2026-12-23).
+# -- When no bookmark has the name as typed and one has it without the
+# -- trailing , . ; or : that one is used, and a line on stderr says so.
+# -- The name as typed always wins when it exists.
+_bm_trim_name() {
+   local name="$1" trimmed="$1"
+   while [[ "$trimmed" == *[,.\;:] ]]; do trimmed="${trimmed%?}"; done
+   if [[ -n "$trimmed" && "$trimmed" != "$name" ]] && ! _bm_exists "$name" && _bm_exists "$trimmed"; then
+      echo "💡 '$name' read as '$trimmed'" >&2
+      name="$trimmed"
+   fi
+   print -r -- "$name"
+}
+
 # -- Field accessors on a line: _bm_f <line> <n>  (zsh split, empties kept)
 _bm_f() {
    local line="$1" n="$2"
@@ -905,6 +920,7 @@ _bm_tab() {
       esac
    done
    [[ -n "$name" ]] || { echo "Usage: bm tab <name> [--claude]"; return 1; }
+   name="$(_bm_trim_name "$name")"
    [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tab only works from inside iTerm2"; return 1; }
 
    local line target
@@ -1085,7 +1101,8 @@ _bm_tabs_restore() {
 # ============================================================================
 
 _bm_jump() {
-   local name="$1"
+   local name
+   name="$(_bm_trim_name "$1")"
    local line
    line="$(_bm_get "$name" all)"
 

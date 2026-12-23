@@ -484,6 +484,25 @@ test_bookmarks() {
         : > \"\$OSA_LOG\"
         bm tab one --bogus > /dev/null 2>&1 && exit 1
         [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## a name copied with the comma or period that followed it in a
+        ## sentence (Mark, 2026-12-23: 'bm tab gh_runners,'): read as the
+        ## bookmark, and it says so. The exact name wins when it exists.
+        print -r -- \"w|1|/dev/ttys001|zsh|\$T/one\" > \"\$OSA_OPEN\"
+        : > \"\$OSA_LOG\"
+        out=\$(bm tab one, 2>&1) || exit 1
+        [[ \"\$out\" == *\"read as 'one'\"* ]] || exit 1
+        grep -qxF '/dev/ttys001' \"\$OSA_LOG\" || exit 1
+        bm tab one. > /dev/null 2>&1 || exit 1
+        bm tab nosuch, > /dev/null 2>&1 && exit 1
+        mkdir -p \"\$T/dot\"; bm one. \"\$T/dot\" > /dev/null || exit 1
+        : > \"\$OSA_LOG\"
+        out=\$(bm tab one. 2>&1) || exit 1
+        [[ \"\$out\" != *'read as'* ]] || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" || exit 1
+        ## the same for a plain jump
+        ## (not inside \$( ): a cd in there would not move this shell)
+        cd /; bm three, > \"\$T/jump.out\" 2>&1 || exit 1
+        [[ \"\$PWD\" == \"\$T/three\" && \"\$(< \"\$T/jump.out\")\" == *\"read as 'three'\"* ]] || exit 1
         cleanup; exit 0
     " > /dev/null 2>&1; then
         pass_test "bm tab NAME --claude starts Claude in a new tab or at a shell prompt, and types nothing into a tab that is busy"
