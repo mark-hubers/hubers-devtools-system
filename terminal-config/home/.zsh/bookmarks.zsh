@@ -13,7 +13,14 @@
 #   bm tag <name> <a,b>       Set tags        bm untag <name>   Clear tags
 #   bm tags                   Tags with counts
 #   bm scope <name> here|any|<host>   Which machine(s) see this bookmark
-#   bm tabs <tag> [--claude] [--dry]  One iTerm2 tab per bookmark with that tag
+#   bm tabs <tag> [--claude | --continue] [--dry]
+#                             One iTerm2 tab per bookmark with that tag; a
+#                             folder that already has a tab is skipped
+#   bm tab <name>             Go to the iTerm2 tab already in that folder
+#                             (tab = one bookmark's tab. tabs = all of them)
+#   bm tabs ls                Every open tab: what runs in it, and where it is
+#   bm tabs save              Remember which Claude session runs in which tab
+#   bm tabs restore [--dry]   After a reboot: start each one again in its tab
 #   bm help | stats | check | edit | back | prune
 #
 # Standalone commands:
@@ -63,7 +70,11 @@
 # -- Respect a pre-set location (tests point these at a temp dir)
 BOOKMARKS_FILE="${BOOKMARKS_FILE:-${HOME}/.zsh/bookmarks.txt}"
 BOOKMARK_STACK="${BOOKMARK_STACK:-${HOME}/.zsh/bookmark_stack.txt}"
-_BM_RESERVED=(list ls help -h stats check back edit prune tag untag tags scope tabs)
+# -- Where Claude Code keeps each folder's saved chats (bm tabs --continue)
+BM_CLAUDE_PROJECTS="${BM_CLAUDE_PROJECTS:-${HOME}/.claude/projects}"
+# -- Which Claude session ran in which tab (bm tabs save / restore)
+BOOKMARK_TABS="${BOOKMARK_TABS:-${HOME}/.zsh/bookmark_tabs.txt}"
+_BM_RESERVED=(list ls help -h stats check back edit prune tag untag tags scope tabs tab go)
 
 [[ -d "${BOOKMARKS_FILE:h}" ]] || command mkdir -p "${BOOKMARKS_FILE:h}"
 [[ -f "$BOOKMARKS_FILE" ]] || command touch "$BOOKMARKS_FILE"
@@ -126,6 +137,17 @@ _bm_validate() {
       return 1
    fi
    return 0
+}
+
+# -- Ask a yes or no question. Every question in this file comes through
+# -- here, so the tests can answer it.
+# -- REPLY is local on purpose. With no terminal to ask on, read fails and
+# -- leaves REPLY as it was, and an old "y" from an earlier question would
+# -- count as a yes to this one.
+_bm_confirm() {
+   local REPLY=""
+   read -q "REPLY?   $1 (y/n) "; echo ""
+   [[ "$REPLY" == "y" ]]
 }
 
 # -- Single-quote a string for a remote POSIX shell: every ' becomes '\''
@@ -201,35 +223,6 @@ _bm_visible() {
    [[ -z "$scope" || "$scope" == "any" || "$scope" == "$(_bm_host)" ]]
 }
 
-# -- One mark per entry: ✓ local dir here, ✗ missing here, ⇄ reached by ssh
-# -- (a remote host, or a path that lives on another Mac)
-_bm_status_mark() {
-   local target="$1" scope="${2:-any}"
-   if _bm_is_remote "$target"; then
-      echo "⇄"
-   elif ! _bm_visible "$scope"; then
-      echo "⇄"
-   elif [[ -d "$target" ]]; then
-      echo "✓"
-   else
-      echo "✗"
-   fi
-}
-
-# -- Which group an entry belongs to for display: here | other | remote,
-# -- or nothing for a remote bookmark scoped to another Mac (e.g. the
-# -- MacBook's "studio-tools" pointing at this very machine).
-_bm_group() {
-   local target="$1" scope="${2:-any}"
-   if _bm_is_remote "$target"; then
-      _bm_visible "$scope" && echo remote
-   elif _bm_visible "$scope"; then
-      echo here
-   else
-      echo other
-   fi
-}
-
 # -- Rows for listing: filtered by tag and scope, sorted by use count.
 # -- Usage: _bm_rows [tag] [--all]
 _bm_rows() {
@@ -255,6 +248,43 @@ _bm_rows() {
          }
          print
       }'
+}
+
+# -- Every bookmark the way the list and the menu show it. One line each:
+# --    <group>|<mark>|<the bookmark's own line>
+# -- group: here   a folder on this Mac
+# --        other  a folder on another Mac (bm ssh's you there)
+# --        remote a host:/path bookmark
+# -- mark:  ✓ the folder is here, ✗ it is missing here, ⇄ reached by ssh
+# -- Lines come out in the order they are shown: here, other, remote, and
+# -- the most used first inside a group. A remote bookmark that belongs to
+# -- another Mac is left out (the MacBook's "studio-tools" points at this
+# -- very machine).
+# -- The whole list is one pass. It used to ask for each bookmark's group
+# -- and mark one at a time, three times over: 1.6 s for 36 bookmarks.
+# -- Usage: _bm_rows_grouped [tag]
+_bm_rows_grouped() {
+   local tag="$1" host row mark
+   local -a parts
+   host="$(_bm_host)"
+   _bm_rows --all ${tag:+"$tag"} | BM_HOST="$host" command awk -F'|' '
+      {
+         scope   = ($6 == "" ? "any" : $6)
+         visible = (scope == "any" || scope == ENVIRON["BM_HOST"])
+         remote  = (index($2, ":") > 0 && substr($2, 1, 1) != "/")
+         if (remote && !visible) next
+         group = (remote ? "remote" : (visible ? "here" : "other"))
+         rows[group] = rows[group] group "|" $0 "\n"
+      }
+      END { printf "%s%s%s", rows["here"], rows["other"], rows["remote"] }' |
+   while IFS= read -r row; do
+      parts=("${(@s:|:)row}")       # -- 1 = group, 2 = name, 3 = folder
+      mark="⇄"
+      if [[ "${parts[1]}" == "here" ]]; then
+         [[ -d "${parts[3]}" ]] && mark="✓" || mark="✗"
+      fi
+      print -r -- "${parts[1]}|${mark}|${row#*|}"
+   done
 }
 
 # -- Locked, atomic rewrite. $1 = awk program text; the program reads the
@@ -335,6 +365,11 @@ bm() {
       tags)      _bm_tags; return $? ;;
       scope)     shift; _bm_scope "$@"; return $? ;;
       tabs)      shift; _bm_tabs "$@"; return $? ;;
+      tab)       shift; _bm_tab "$@"; return $? ;;
+      # -- `bm go` was this command's first name, for one day. Without this
+      # -- line `bm go <name>` would SAVE a bookmark called "go" whenever a
+      # -- folder of that name sits in the current folder.
+      go)        echo "❌ bm go is now bm tab. Type: bm tab ${2:-<name>}"; return 1 ;;
    esac
 
    if [[ -z "$2" ]]; then
@@ -376,8 +411,19 @@ FILTER / ORGANISE:
   bm scope <name> here|any|<host>
 
 TABS (iTerm2 only):
+  bm tab <name>              Go to the tab already in that bookmark's folder
+                             (opens one if there is none)
+                             tab = one bookmark's tab. tabs = all of them, or a tag
+  bm tabs ls                 Every open tab: what runs in it, and where it is
+                             claude column: busy = working, idle = waiting for you
+  bm tabs save               Remember which Claude session runs in which tab
+  bm tabs restore            After a reboot: start each one again in its own tab
+     ... --dry               Show what would start, start nothing
   bm tabs <tag>              One tab per bookmark with that tag, each in its folder
-     ... --claude            Also start claude in each tab, named after the bookmark
+                             A folder that already has a tab is skipped,
+                             so it is safe to run again at any time
+     ... --claude            Also start a new claude in each tab, named after the bookmark
+     ... --continue          Same, but pick up the folder's last chat where it has one
      ... --dry               Show what would open, open nothing
 
 MAINTAIN:
@@ -428,8 +474,7 @@ _bm_save() {
 
    if (( ${_BM_RESERVED[(I)$name]} )); then
       echo "⚠️  '$name' is a subcommand; 'bm $name' would run it instead of jumping"
-      read -q "REPLY?   Continue anyway? (y/n) "; echo ""
-      [[ "$REPLY" != "y" ]] && return 1
+      _bm_confirm "Continue anyway?" || return 1
    fi
 
    if _bm_is_remote "$target"; then
@@ -459,8 +504,7 @@ _bm_save() {
       echo "⚠️  Bookmark '$name' already exists:"
       echo "   Current: $(_bm_f "$existing" 2)"
       echo "   New:     $target"
-      read -q "REPLY?   Update? (y/n) "; echo ""
-      [[ "$REPLY" != "y" ]] && { echo "❌ Cancelled"; return 1; }
+      _bm_confirm "Update?" || { echo "❌ Cancelled"; return 1; }
       count="$(_bm_f "$existing" 3)"
       [[ -z "$tags" ]] && tags="$(_bm_f "$existing" 5)"
       # -- keep the old scope unless the caller set one
@@ -549,18 +593,32 @@ _bm_scope() {
 # -- and named after its bookmark. The tabs are added to the window you are
 # -- in. A new window is never opened: one that appears somewhere else on the
 # -- screen is easy to miss.
-# -- Usage: bm tabs <tag> [--claude] [--dry]
+# -- A folder that already has a tab is skipped, so this can be run again at
+# -- any time and it only fills in what is missing.
+# -- Usage: bm tabs <tag> [--claude | --continue] [--dry]
+# --        bm tabs ls | save | restore   (so those three cannot be tags here)
 _bm_tabs() {
-   local tag="" run_claude=0 dry=0 a
+   case "$1" in
+      ls)      shift; _bm_tabs_ls "$@"; return $? ;;
+      save)    shift; _bm_tabs_save "$@"; return $? ;;
+      restore) shift; _bm_tabs_restore "$@"; return $? ;;
+   esac
+
+   local tag="" start="" dry=0 a
    for a in "$@"; do
       case "$a" in
-         --claude) run_claude=1 ;;
-         --dry)    dry=1 ;;
-         -*)       echo "❌ Unknown option: $a"; return 1 ;;
-         *)        tag="$a" ;;
+         --claude)   start="new" ;;
+         --continue) start="continue" ;;
+         --dry)      dry=1 ;;
+         -*)         echo "❌ Unknown option: $a"; return 1 ;;
+         *)          tag="$a" ;;
       esac
    done
-   [[ -n "$tag" ]] || { echo "Usage: bm tabs <tag> [--claude] [--dry]"; return 1; }
+   [[ -n "$tag" ]] || { echo "Usage: bm tabs <tag> [--claude | --continue] [--dry]"; return 1; }
+
+   # -- From any other terminal this would start iTerm2 and surprise you.
+   # -- A dry run needs iTerm2 too: it asks which tabs are open.
+   [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tabs only works from inside iTerm2"; return 1; }
 
    # -- Only a folder that exists on this Mac can become a tab here. That
    # -- also leaves out remote bookmarks: host:/path is not a local folder.
@@ -573,33 +631,138 @@ _bm_tabs() {
       targets+=("$target")
    done < <(_bm_rows "$tag" | command sort -t'|' -k1,1)
 
-   (( ${#names} )) || { echo "❌ No bookmark on this Mac has the tag '$tag'. See: bm tags"; return 1; }
-
-   local i
-   if (( dry )); then
-      echo "📋 Would open ${#names} tabs:"
-      for (( i = 1; i <= ${#names}; i++ )); do
-         printf "   %-22s %s\n" "${names[$i]}" "${targets[$i]}"
-      done
-      return 0
+   if (( ! ${#names} )); then
+      # -- `tabs` and `tab` are one letter apart. Say so when a bookmark's
+      # -- name was given where a tag belongs.
+      if _bm_exists "$tag"; then
+         echo "❌ '$tag' is a bookmark, not a tag. Without the s: bm tab $tag"
+      else
+         echo "❌ No bookmark on this Mac has the tag '$tag'. See: bm tags"
+      fi
+      return 1
    fi
 
-   # -- From any other terminal this would start iTerm2 and surprise you
-   [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tabs only works from inside iTerm2"; return 1; }
-
-   for (( i = 1; i <= ${#names}; i++ )); do
-      _bm_open_tab "${names[$i]}" "${targets[$i]}" "$run_claude" || { echo "❌ Stopped at '${names[$i]}'"; return 1; }
+   # -- If iTerm2 will not say what is open, stop. Opening everything on a
+   # -- guess would put a second tab, and a second claude, in the same folder.
+   local tab_rows row
+   tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open. Opened nothing"; return 1; }
+   local -a open_folders
+   for row in "${(@f)tab_rows}"; do
+      open_folders+=("$(_bm_tab_f "$row" 5)")
    done
-   echo "✅ Opened ${#names} tabs for tag '$tag'"
+
+   local i opened=0 skipped=0
+   for (( i = 1; i <= ${#names}; i++ )); do
+      # -- (Ie) = position of an exact match, 0 when the folder is not open
+      if (( ${open_folders[(Ie)${targets[$i]}]} )); then
+         printf "   %-22s %s\n" "${names[$i]}" "already open, skipped"
+         (( skipped++ ))
+         continue
+      fi
+      if (( dry )); then
+         printf "   %-22s %s\n" "${names[$i]}" "${targets[$i]}"
+      else
+         _bm_open_tab "${names[$i]}" "${targets[$i]}" "$start" || { echo "❌ Stopped at '${names[$i]}'"; return 1; }
+      fi
+      (( opened++ ))
+   done
+
+   if (( dry )); then
+      echo "📋 Would open $opened tabs for tag '$tag', $skipped already open"
+   else
+      echo "✅ Opened $opened tabs for tag '$tag', $skipped already open"
+   fi
 }
 
-# -- Open one tab. The name and the command reach AppleScript as arguments.
-# -- They are never pasted into the script text, so a quote in a folder name
-# -- cannot break the script.
+# -- Every open iTerm2 tab, one line each, in tab order, every window:
+# --    window|tab number|tty|job|folder
+# -- job is what runs in the tab right now (zsh, claude, tmux, ...). The
+# -- folder is last because it is the one field that could hold a '|'.
+# -- iTerm2 learns the folder from the shell integration the shells here
+# -- load. Measured 2026-12-22: it matched the shell's real folder in 17 of
+# -- 17 tabs, with claude running in the tab or not.
+# -- This never starts iTerm2: when it is not running, this fails.
+# -- iTerm2 answers one question at a time, about 22 ms each (measured
+# -- 2026-12-23). It gives every tty of a window in one answer, but a tab's
+# -- job and folder only tab by tab. So the ttys are asked for once, and
+# -- the two others once per tab.
+_bm_iterm_tabs() {
+   command osascript \
+      -e 'if application "iTerm2" is not running then error "iTerm2 is not running"' \
+      -e 'tell application "iTerm2"' \
+      -e '   set found to ""' \
+      -e '   repeat with w in windows' \
+      -e '      set windowId to id of w' \
+      -e '      set ttysByTab to tty of every session of every tab of w' \
+      -e '      repeat with tabNumber from 1 to count of ttysByTab' \
+      -e '         set ttys to item tabNumber of ttysByTab' \
+      -e '         repeat with sessionNumber from 1 to count of ttys' \
+      -e '            set tabJob to ""' \
+      -e '            set tabFolder to ""' \
+      -e '            try' \
+      -e '               tell session sessionNumber of tab tabNumber of w' \
+      -e '                  set tabJob to (variable named "jobName") as text' \
+      -e '                  set tabFolder to (variable named "path") as text' \
+      -e '               end tell' \
+      -e '            end try' \
+      -e '            set found to found & windowId & "|" & tabNumber & "|" & (item sessionNumber of ttys) & "|" & tabJob & "|" & tabFolder & linefeed' \
+      -e '         end repeat' \
+      -e '      end repeat' \
+      -e '   end repeat' \
+      -e '   return found' \
+      -e 'end tell' 2> /dev/null
+}
+
+# -- One field of a '|' line that ends in a folder. Two kinds of line use it:
+# --    a tab line     (_bm_iterm_tabs):  1 window, 2 tab number, 3 tty, 4 job, 5 folder
+# --    a paired line  (_bm_tabs_paired): 1 tty, 2 job, 3 session running now,
+# --                                      4 session saved last time, 5 folder
+# -- The folder is everything after the fourth '|'.
+_bm_tab_f() {
+   local -a parts
+   parts=("${(@s:|:)1}")
+   if (( $2 < 5 )); then
+      print -r -- "${parts[$2]}"
+   else
+      print -r -- "${(j:|:)parts[5,-1]}"
+   fi
+}
+
+# -- Does Claude Code have a saved chat for this folder? It keeps them in
+# -- BM_CLAUDE_PROJECTS/<the folder's path, with every character that is not
+# -- a letter or digit turned into '-'>/*.jsonl. Checked 2026-12-22 against
+# -- the folders of 14 bookmarks.
+_bm_has_chat() {
+   local chat_dir="${BM_CLAUDE_PROJECTS}/${1//[^A-Za-z0-9]/-}"
+   local -a chats
+   chats=("$chat_dir"/*.jsonl(N))
+   (( ${#chats} ))
+}
+
+# -- Open one tab. <start> says what runs in it: nothing, "new" for a new
+# -- claude named after the bookmark, or "continue" for the folder's last
+# -- chat. A folder with no saved chat gets a new one, so no tab is left
+# -- sitting at an error.
+# -- The name and the command reach AppleScript as arguments. They are never
+# -- pasted into the script text, so a quote in a folder name cannot break
+# -- the script.
+# -- The first thing the line typed into the tab does is say that bm opened
+# -- it. A new tab takes the front and prints the shell's startup banner,
+# -- and without that line it reads as "my session restarted" (Mark,
+# -- 2026-12-23). There is no `clear` any more: on that same tab it cleared
+# -- nothing.
+# -- The tab is opened the way a tab opened by hand is. Until 2026-12-23 it
+# -- was started with NO_TMUX=1, to keep it out of the tmux that every new
+# -- tab then started by itself. Nothing starts tmux by itself any more.
 _bm_open_tab() {
-   local name="$1" target="$2" run_claude="$3"
-   local cmd="cd $(_bm_shquote "$target") && clear"
-   (( run_claude )) && cmd+=" && claude --name $(_bm_shquote "$name")"
+   local name="$1" target="$2" start="$3"
+   local hello="bm: this is a NEW tab, opened for $name. The tab you were in is still open."
+   local cmd="cd $(_bm_shquote "$target") && echo $(_bm_shquote "$hello")"
+   if [[ "$start" == "continue" ]] && _bm_has_chat "$target"; then
+      cmd+=" && claude --continue"
+   elif [[ -n "$start" ]]; then
+      cmd+=" && claude --name $(_bm_shquote "$name")"
+   fi
    command osascript \
       -e 'on run argv' \
       -e '   tell application "iTerm2"' \
@@ -613,6 +776,252 @@ _bm_open_tab() {
       -e '   end tell' \
       -e 'end run' \
       "$name" "$cmd" > /dev/null
+}
+
+# -- Bring the tab with this tty to the front. The tty is looked up in the
+# -- one answer that holds every tty of a window, so nothing is asked tab
+# -- by tab.
+_bm_select_tab() {
+   command osascript \
+      -e 'on run argv' \
+      -e '   tell application "iTerm2"' \
+      -e '      repeat with w in windows' \
+      -e '         set ttysByTab to tty of every session of every tab of w' \
+      -e '         repeat with tabNumber from 1 to count of ttysByTab' \
+      -e '            set ttys to item tabNumber of ttysByTab' \
+      -e '            repeat with sessionNumber from 1 to count of ttys' \
+      -e '               if (item sessionNumber of ttys) is (item 1 of argv) then' \
+      -e '                  tell w to select' \
+      -e '                  tell tab tabNumber of w to select' \
+      -e '                  tell session sessionNumber of tab tabNumber of w to select' \
+      -e '                  return' \
+      -e '               end if' \
+      -e '            end repeat' \
+      -e '         end repeat' \
+      -e '      end repeat' \
+      -e '   end tell' \
+      -e '   error "no tab has that tty"' \
+      -e 'end run' \
+      "$1" > /dev/null 2>&1
+}
+
+# -- Type a command into the tab with this tty and press return. The text
+# -- reaches AppleScript as an argument, never as part of the script.
+_bm_type_in_tab() {
+   command osascript \
+      -e 'on run argv' \
+      -e '   tell application "iTerm2"' \
+      -e '      repeat with w in windows' \
+      -e '         set ttysByTab to tty of every session of every tab of w' \
+      -e '         repeat with tabNumber from 1 to count of ttysByTab' \
+      -e '            set ttys to item tabNumber of ttysByTab' \
+      -e '            repeat with sessionNumber from 1 to count of ttys' \
+      -e '               if (item sessionNumber of ttys) is (item 1 of argv) then' \
+      -e '                  tell session sessionNumber of tab tabNumber of w to write text (item 2 of argv)' \
+      -e '                  return' \
+      -e '               end if' \
+      -e '            end repeat' \
+      -e '         end repeat' \
+      -e '      end repeat' \
+      -e '   end tell' \
+      -e '   error "no tab has that tty"' \
+      -e 'end run' \
+      "$1" "$2" > /dev/null 2>&1
+}
+
+# -- The Claude Code sessions running in a terminal on this Mac, one line each:
+# --    tty|status|session id
+# -- status is Claude's own word: busy, idle. A tab and a session belong
+# -- together when they have the same tty. Prints nothing when claude or jq
+# -- is missing, so the callers still work, just without the Claude column.
+_bm_claude_sessions() {
+   (( $+commands[claude] && $+commands[jq] )) || return 0
+   local pid session_state session_id tty
+   command claude agents --json 2> /dev/null < /dev/null \
+      | command jq -r '.[] | select(.pid != null) | "\(.pid)|\(.status // "")|\(.sessionId)"' 2> /dev/null \
+      | while IFS='|' read -r pid session_state session_id; do
+           tty="$(command ps -o tty= -p "$pid" 2> /dev/null)"
+           tty="${tty// /}"
+           [[ "$tty" == ttys* ]] && print -r -- "/dev/${tty}|${session_state}|${session_id}"
+        done
+}
+
+# -- From those session lines, one field for a tty: 2 status, 3 session id
+_bm_session_f() {
+   local sessions="$1" tty="$2" n="$3" line
+   local -a parts
+   for line in "${(@f)sessions}"; do
+      parts=("${(@s:|:)line}")
+      [[ "${parts[1]}" == "$tty" ]] && { print -r -- "${parts[$n]}"; return 0; }
+   done
+}
+
+# -- What to call a folder: its bookmark's name, or the folder itself
+_bm_name_for_folder() {
+   local name
+   name="$(BM_T="$1" command awk -F'|' '$2 == ENVIRON["BM_T"] { print $1; exit }' "$BOOKMARKS_FILE" 2> /dev/null)"
+   print -r -- "${name:-${1/#$HOME/~}}"
+}
+
+# -- Go to the iTerm2 tab that already sits in a bookmark's folder. With 15
+# -- tabs open, finding the right one by eye is the slow part. When no tab
+# -- is in the folder, a new one is opened there.
+# -- Usage: bm tab <name>
+_bm_tab() {
+   local name="$1"
+   [[ -n "$name" ]] || { echo "Usage: bm tab <name>"; return 1; }
+   [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tab only works from inside iTerm2"; return 1; }
+
+   local line target
+   line="$(_bm_get "$name")"
+   if [[ -z "$line" ]]; then
+      # -- `tab` and `tabs` are one letter apart. Say so when the word given
+      # -- belongs to `tabs`: one of its commands, or a tag.
+      if [[ "$name" == (ls|save|restore) || -n "$(_bm_rows "$name")" ]]; then
+         echo "❌ '$name' is not a bookmark. With an s: bm tabs $name"
+      else
+         echo "❌ Bookmark '$name' not found on this Mac"
+      fi
+      return 1
+   fi
+   target="$(_bm_f "$line" 2)"
+   [[ -d "$target" ]] || { echo "❌ '$name' is not a folder on this Mac: $target"; return 1; }
+
+   local tab_rows row
+   tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
+   for row in "${(@f)tab_rows}"; do
+      [[ "$(_bm_tab_f "$row" 5)" == "$target" ]] || continue
+      _bm_select_tab "$(_bm_tab_f "$row" 3)" || { echo "❌ Could not switch to tab $(_bm_tab_f "$row" 2)"; return 1; }
+      echo "✅ $name is tab $(_bm_tab_f "$row" 2)"
+      return 0
+   done
+
+   _bm_open_tab "$name" "$target" "" || { echo "❌ Could not open a tab for '$name'"; return 1; }
+   echo "✅ No tab was in $name, so a new one is open"
+}
+
+# -- Every open tab: its number, what runs in it, Claude's word for the
+# -- session in it, and where it is. A folder that is a bookmark shows by
+# -- its bookmark name.
+# -- Usage: bm tabs ls
+_bm_tabs_ls() {
+   local tab_rows sessions
+   tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
+   sessions="$(_bm_claude_sessions)"
+
+   printf "  %3s  %-7s %-6s %s\n" "tab" "runs" "claude" "where"
+   local row session_state last_window="" windows=0 total=0 with_claude=0
+   for row in "${(@f)tab_rows}"; do
+      [[ -n "$row" ]] || continue
+      # -- Tab numbers start again in each window, so say when one begins
+      if [[ "$(_bm_tab_f "$row" 1)" != "$last_window" ]]; then
+         last_window="$(_bm_tab_f "$row" 1)"
+         (( ++windows > 1 )) && echo "  window $windows"
+      fi
+      session_state="$(_bm_session_f "$sessions" "$(_bm_tab_f "$row" 3)" 2)"
+      [[ -n "$session_state" ]] && (( with_claude++ ))
+      printf "  %3s  %-7s %-6s %s\n" "$(_bm_tab_f "$row" 2)" "$(_bm_tab_f "$row" 4)" "${session_state:--}" "$(_bm_name_for_folder "$(_bm_tab_f "$row" 5)")"
+      (( total++ ))
+   done
+   echo "📋 $total tabs, $with_claude with a Claude session"
+}
+
+# -- Every open tab next to what is known about its Claude session:
+# --    tty|job|session running now|session saved last time|folder
+# -- A saved line goes to the first tab in the same folder that has not been
+# -- given one yet. So two tabs in one folder each keep their own session.
+_bm_tabs_paired() {
+   local tab_rows sessions
+   tab_rows="$(_bm_iterm_tabs)" || return 1
+   sessions="$(_bm_claude_sessions)"
+   local -a saved
+   [[ -s "$BOOKMARK_TABS" ]] && saved=("${(@f)$(< "$BOOKMARK_TABS")}")
+
+   local row tty folder saved_id i
+   for row in "${(@f)tab_rows}"; do
+      [[ -n "$row" ]] || continue
+      tty="$(_bm_tab_f "$row" 3)"
+      folder="$(_bm_tab_f "$row" 5)"
+      saved_id=""
+      for (( i = 1; i <= ${#saved}; i++ )); do
+         [[ "${saved[$i]#*|}" == "$folder" ]] || continue
+         saved_id="${saved[$i]%%|*}"
+         # -- used up: the next tab in this folder gets the next saved line
+         saved[$i]=()
+         break
+      done
+      print -r -- "${tty}|$(_bm_tab_f "$row" 4)|$(_bm_session_f "$sessions" "$tty" 3)|${saved_id}|${folder}"
+   done
+}
+
+# -- Remember which Claude session runs in which tab, so `bm tabs restore`
+# -- can start each one again after a reboot. iTerm2 brings the tabs and
+# -- their folders back by itself. It does not bring Claude back.
+# -- The file has one line per tab, in tab order:  <session id>|<folder>
+# -- A tab with no Claude in it right now KEEPS the session saved for it last
+# -- time. After a reboot no tab runs Claude, and a save made then must not
+# -- wipe what was remembered.
+# -- Usage: bm tabs save
+_bm_tabs_save() {
+   local paired
+   paired="$(_bm_tabs_paired)" || { echo "❌ iTerm2 did not say which tabs are open. Saved nothing"; return 1; }
+   # -- Never replace a good save with an empty one
+   [[ -n "$paired" ]] || { echo "❌ No tabs found. Saved nothing"; return 1; }
+
+   local tmp row session_id total=0 with_session=0
+   tmp="$(command mktemp "${BOOKMARK_TABS}.XXXXXX")" || { echo "❌ bm: mktemp failed"; return 1; }
+   for row in "${(@f)paired}"; do
+      session_id="$(_bm_tab_f "$row" 3)"
+      [[ -n "$session_id" ]] || session_id="$(_bm_tab_f "$row" 4)"
+      print -r -- "${session_id}|$(_bm_tab_f "$row" 5)"
+      (( total++ ))
+      [[ -n "$session_id" ]] && (( with_session++ ))
+   done > "$tmp"
+   command mv "$tmp" "$BOOKMARK_TABS" || { command rm -f "$tmp"; echo "❌ Could not write $BOOKMARK_TABS"; return 1; }
+   echo "✅ Saved $total tabs, $with_session with a Claude session to bring back"
+}
+
+# -- Start each remembered Claude session again, in its own tab. The command
+# -- is typed into the tab, so only a tab that sits at a shell prompt is
+# -- touched. A tab that runs anything else (claude, tmux, an editor) is left
+# -- alone. It shows what it will do and asks before it types.
+# -- Usage: bm tabs restore [--dry]
+_bm_tabs_restore() {
+   local dry=0
+   [[ "$1" == "--dry" ]] && dry=1
+   [[ -s "$BOOKMARK_TABS" ]] || { echo "❌ Nothing is saved yet. Save with: bm tabs save"; return 1; }
+   local paired
+   paired="$(_bm_tabs_paired)" || { echo "❌ iTerm2 did not say which tabs are open. Started nothing"; return 1; }
+
+   local row saved_id where
+   local -a todo
+   for row in "${(@f)paired}"; do
+      saved_id="$(_bm_tab_f "$row" 4)"
+      # -- Skip a tab where Claude runs now, and one nothing was saved for
+      [[ -z "$(_bm_tab_f "$row" 3)" && -n "$saved_id" ]] || continue
+      # -- Skip a tab that is not at a shell prompt
+      [[ "$(_bm_tab_f "$row" 2)" == (zsh|-zsh|bash|-bash) ]] || continue
+      where="$(_bm_name_for_folder "$(_bm_tab_f "$row" 5)")"
+      # -- The file can be edited by hand and this id is typed into a shell,
+      # -- so it may hold nothing but the characters of a session id
+      if [[ "$saved_id" == *[^0-9a-f-]* ]]; then
+         echo "⚠ $where: the saved line does not hold a session id, skipped"
+         continue
+      fi
+      todo+=("$row")
+      printf "   %-22s %s\n" "$where" "session ${saved_id[1,8]}"
+   done
+
+   (( ${#todo} )) || { echo "✅ Nothing to bring back"; return 0; }
+   if (( dry )); then
+      echo "📋 Would start Claude in ${#todo} tabs"
+      return 0
+   fi
+   _bm_confirm "Start Claude in ${#todo} tabs?" || { echo "❌ Cancelled"; return 1; }
+   for row in "${todo[@]}"; do
+      _bm_type_in_tab "$(_bm_tab_f "$row" 1)" "claude --resume $(_bm_tab_f "$row" 4)" || { echo "❌ Stopped: could not type into a tab"; return 1; }
+   done
+   echo "✅ Started Claude in ${#todo} tabs"
 }
 
 # ============================================================================
@@ -635,6 +1044,7 @@ _bm_jump() {
          echo "🔍 Fuzzy matched: '$name' → '$(_bm_f "$line" 1)'"
       elif [[ "$match_count" -gt 1 ]]; then
          echo "🔍 Multiple matches for '$name':"
+         local n t c ts tg sc
          printf '%s\n' "$matches" | while IFS='|' read -r n t c ts tg sc; do
             echo "   • $n → $t  @$(_bm_label "$sc")"
          done
@@ -695,6 +1105,7 @@ _bm_jump() {
       echo "💡 Remove with: bmrm $matched_name"
       return 1
    fi
+   _BM_BACK="$PWD"
    pwd > "$BOOKMARK_STACK"
    echo "📂 Jumping to: $target"
    cd -- "$target" || return 1
@@ -718,16 +1129,10 @@ _bm_interactive() {
    # -- Tab-delimited rows: mark+where, name, target, tags. Every entry is
    # -- listed (here first, then the other Mac, then remote hosts) because
    # -- every entry can be jumped to.
-   local rows line name target tags scope grp
-   rows=""
-   for grp in here other remote; do
-      while IFS= read -r line; do
-         [[ -z "$line" ]] && continue
-         name="$(_bm_f "$line" 1)"; target="$(_bm_f "$line" 2)"; tags="$(_bm_f "$line" 5)"; scope="$(_bm_f "$line" 6)"
-         [[ "$(_bm_group "$target" "$scope")" == "$grp" ]] || continue
-         rows+="$(printf '%s @%s\t%s\t%s\t%s' "$(_bm_status_mark "$target" "$scope")" "$(_bm_label "$scope")" "$name" "$target" "${tags:--}")"$'\n'
-      done < <(_bm_rows --all)
-   done
+   local rows="" grp mark name target count ts tags scope
+   while IFS='|' read -r grp mark name target count ts tags scope; do
+      rows+="$mark @$(_bm_label "$scope")"$'\t'"$name"$'\t'"$target"$'\t'"${tags:--}"$'\n'
+   done < <(_bm_rows_grouped)
 
    # -- Preview runs under $SHELL -c with no rc file, so keep it plain sh.
    local preview='t={3}; case "$t" in
@@ -771,31 +1176,28 @@ bml() {
       echo "  (no bookmarks yet)"
       echo "💡 Create one: bm name /path   or   bm .   or   bm name host:/path"
    else
-      local grp header shown line name target count ts tags scope mark extra
-      for grp in here other remote; do
-         case "$grp" in
-            here)   header="THIS MAC ($me)   ✓ cd   ✗ missing here" ;;
-            other)  header="OTHER MACS   ⇄ bm <name> ssh's you there" ;;
-            remote) header="REMOTE HOSTS   ⇄ ssh into host:/path" ;;
-         esac
-         shown=0
-         while IFS= read -r line; do
-            [[ -z "$line" ]] && continue
-            name="$(_bm_f "$line" 1)"; target="$(_bm_f "$line" 2)"; count="$(_bm_f "$line" 3)"
-            tags="$(_bm_f "$line" 5)"; scope="$(_bm_f "$line" 6)"
-            [[ "$(_bm_group "$target" "$scope")" == "$grp" ]] || continue
-            if [[ $shown -eq 0 ]]; then echo ""; echo "  $header"; shown=1; fi
-            mark="$(_bm_status_mark "$target" "$scope")"
-            extra=""
-            [[ -n "$tags" ]] && extra+="  [$tags]"
+      # -- The rows arrive group by group, so a group's heading is printed
+      # -- when the group changes. A group with no rows gets no heading.
+      local grp mark name target count ts tags scope extra last_grp=""
+      while IFS='|' read -r grp mark name target count ts tags scope; do
+         if [[ "$grp" != "$last_grp" ]]; then
+            echo ""
             case "$grp" in
-               here)   [[ "$scope" == "any" ]] && extra+="  (all Macs)" ;;
-               other)  extra+="  @$(_bm_label "$scope")" ;;
+               here)   echo "  THIS MAC ($me)   ✓ cd   ✗ missing here" ;;
+               other)  echo "  OTHER MACS   ⇄ bm <name> ssh's you there" ;;
+               remote) echo "  REMOTE HOSTS   ⇄ ssh into host:/path" ;;
             esac
-            [[ "$count" == <-> && "$count" -gt 0 ]] && extra+="  (used $count)"
-            printf "  %s %-18s → %s%s\n" "$mark" "$name" "$target" "$extra"
-         done < <(_bm_rows --all ${tag:+"$tag"})
-      done
+            last_grp="$grp"
+         fi
+         extra=""
+         [[ -n "$tags" ]] && extra+="  [$tags]"
+         case "$grp" in
+            here)   [[ "$scope" == "any" ]] && extra+="  (all Macs)" ;;
+            other)  extra+="  @$(_bm_label "$scope")" ;;
+         esac
+         [[ "$count" == <-> && "$count" -gt 0 ]] && extra+="  (used $count)"
+         printf "  %s %-18s → %s%s\n" "$mark" "$name" "$target" "$extra"
+      done < <(_bm_rows_grouped "$tag")
       echo ""
       echo "💡 Jump: bm <name>  |  Tags: bm tags  |  Remove: bmrm <name>  |  Save here-only: bm n .   all Macs: bm n . --any"
    fi
@@ -804,6 +1206,7 @@ bml() {
       echo ""
       echo "🕐 Recent Directories (from zoxide)"
       echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      local dir
       zoxide query -l 2>/dev/null | command head -10 | while read -r dir; do
          [[ -d "$dir" ]] && printf "  %s\n" "$dir"
       done
@@ -823,8 +1226,7 @@ bmrm() {
    [[ -z "$line" ]] && { echo "❌ Bookmark '$1' not found"; return 1; }
    echo "🗑️  Remove bookmark '$1'?"
    echo "   Target: $(_bm_f "$line" 2)"
-   read -q "REPLY?   Confirm? (y/n) "; echo ""
-   [[ "$REPLY" != "y" ]] && { echo "❌ Cancelled"; return 1; }
+   _bm_confirm "Confirm?" || { echo "❌ Cancelled"; return 1; }
    _bm_delete_line "$1" || return 1
    echo "✅ Removed: $1"
 }
@@ -860,6 +1262,7 @@ bmcheck() {
    echo "🔍 Checking bookmark targets (remote ones are not probed)"
    echo ""
    local broken=0 valid=0 remote=0 malformed=0
+   local name target count ts tags scope extra
    while IFS='|' read -r name target count ts tags scope extra; do
       [[ -z "$name" ]] && continue
       if [[ -n "$extra" || -z "$target" ]]; then
@@ -883,6 +1286,7 @@ bmcheck() {
 _bm_prune() {
    [[ -s "$BOOKMARKS_FILE" ]] || { echo "📚 No bookmarks to prune"; return 0; }
    local broken_names=()
+   local name target count ts tags scope rest
    while IFS='|' read -r name target count ts tags scope rest; do
       [[ -z "$name" ]] && continue
       _bm_is_remote "$target" && continue
@@ -899,8 +1303,7 @@ _bm_prune() {
       return 0
    fi
    echo ""
-   read -q "REPLY?Remove ${#broken_names[@]} broken bookmark(s)? (y/n) "; echo ""
-   [[ "$REPLY" != "y" ]] && { echo "❌ Cancelled"; return 1; }
+   _bm_confirm "Remove ${#broken_names[@]} broken bookmark(s)?" || { echo "❌ Cancelled"; return 1; }
    local n
    for n in "${broken_names[@]}"; do _bm_delete_line "$n"; done
    echo "✅ Removed ${#broken_names[@]} broken bookmark(s)"
@@ -908,6 +1311,10 @@ _bm_prune() {
 
 bmstats() {
    [[ -s "$BOOKMARKS_FILE" ]] || { echo "📚 No bookmarks yet"; return 0; }
+   # -- In zsh the last part of a pipe runs in this shell, not in a copy of
+   # -- it. Without this line the two loops below leave their variables in
+   # -- the shell of whoever typed the command.
+   local name target count ts rest
    echo "📊 Bookmark Statistics"
    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
    echo ""
@@ -929,10 +1336,14 @@ bmstats() {
    done
 }
 
+# -- Back to where THIS shell was before its last jump. _BM_BACK is the
+# -- shell's own. The file is one for all tabs: with only the file, `bm back`
+# -- in one tab went to the place another tab had jumped from. The file is
+# -- still written, and a shell that has not jumped yet falls back to it.
 bmback() {
-   [[ -s "$BOOKMARK_STACK" ]] || { echo "❌ No previous location saved"; return 1; }
-   local prev
-   prev="$(command cat "$BOOKMARK_STACK")"
+   local prev="${_BM_BACK:-}"
+   [[ -z "$prev" && -s "$BOOKMARK_STACK" ]] && prev="$(command cat "$BOOKMARK_STACK")"
+   [[ -n "$prev" ]] || { echo "❌ No previous location saved"; return 1; }
    [[ -d "$prev" ]] || { echo "❌ Previous directory no longer exists: $prev"; return 1; }
    echo "⬅️  Returning to: $prev"
    cd -- "$prev"
@@ -968,9 +1379,12 @@ bmcode() {
 
 _bm_names_desc() {
    local -a out
+   local name target count ts tags scope
+   # -- _describe reads each entry as word:description. A colon in the name
+   # -- needs a backslash, or the name is cut at it.
    [[ -s "$BOOKMARKS_FILE" ]] && while IFS='|' read -r name target count ts tags scope; do
       [[ -z "$name" ]] && continue
-      out+=("${name}:${target}${tags:+ [$tags]}")
+      out+=("${name//:/\\:}:${target}${tags:+ [$tags]}")
    done < "$BOOKMARKS_FILE"
    _describe 'bookmarks' out
 }
@@ -978,7 +1392,7 @@ _bm_names_desc() {
 _bm_completion() {
    if (( CURRENT == 2 )); then
       local -a subs
-      subs=('ls:List bookmarks' 'tag:Set tags' 'untag:Clear tags' 'tags:List tags' 'scope:Set machine scope' 'stats:Statistics' 'check:Validate' 'prune:Remove broken' 'edit:Edit file' 'back:Go back' 'help:Help')
+      subs=('ls:List bookmarks' 'tag:Set tags' 'untag:Clear tags' 'tags:List tags' 'scope:Set machine scope' 'stats:Statistics' 'check:Validate' 'prune:Remove broken' 'edit:Edit file' 'back:Go back' 'help:Help' 'tab:Go to one bookmark tab in iTerm2' 'tabs:All iTerm2 tabs, or one per tagged bookmark')
       _describe 'subcommands' subs
       _bm_names_desc
    elif (( CURRENT == 3 )); then
@@ -988,7 +1402,7 @@ _bm_completion() {
             tags=(${(f)"$(command awk -F'|' '$5 != "" { n = split($5, t, ","); for (i = 1; i <= n; i++) print t[i] }' "$BOOKMARKS_FILE" 2>/dev/null | command sort -u)"})
             _describe 'tags' tags
             ;;
-         tag|untag|scope) _bm_names_desc ;;
+         tag|untag|scope|tab) _bm_names_desc ;;
          *) _files -/ ;;
       esac
    fi

@@ -204,15 +204,26 @@ test_bookmarks() {
         fail_test "rewrite changed the file mode or left a temp file"
     fi
 
-    ## --- bm tabs: one tab per LOCAL bookmark with the tag (2026-12-22) ---
-    ## A fake osascript first on PATH writes down its arguments, so no tab is
-    ## opened. It has to be on PATH: the code calls `command osascript`.
-    if zsh -c "$prelude
-        export OSA_LOG=\"\$T/osa.log\"
-        mkdir -p \"\$T/bin\" \"\$T/one\" \"\$T/it's two\" \"\$T/untagged\"
+    ## A fake osascript first on PATH, so no tab is opened and the real iTerm2
+    ## is never asked. It has to be on PATH: the code calls `command osascript`.
+    ##   asked to open, select or type into a tab -> adds its arguments to \$OSA_LOG
+    ##   asked which tabs are open -> prints \$OSA_OPEN, one tab per line as
+    ##                               window|tab number|tty|job|folder,
+    ##                               and fails when that file is missing
+    local fake_iterm="
+        export OSA_LOG=\"\$T/osa.log\" OSA_OPEN=\"\$T/open.txt\" TERM_PROGRAM=iTerm.app
+        mkdir -p \"\$T/bin\"
         print -r -- '#!/bin/sh' > \"\$T/bin/osascript\"
-        print -r -- 'printf \"%s\\n\" \"\$@\" >> \"\$OSA_LOG\"' >> \"\$T/bin/osascript\"
+        print -r -- 'if [ \"\$2\" = \"on run argv\" ]; then printf \"%s\\n\" \"\$@\" >> \"\$OSA_LOG\"; else cat \"\$OSA_OPEN\"; fi' >> \"\$T/bin/osascript\"
         chmod +x \"\$T/bin/osascript\"; PATH=\"\$T/bin:\$PATH\"
+        : > \"\$OSA_OPEN\"
+        ## the line a new tab shows first, so it cannot be read as a restart
+        hello() { print -r -- \"echo 'bm: this is a NEW tab, opened for \$1. The tab you were in is still open.'\"; }
+    "
+
+    ## --- bm tabs: one tab per LOCAL bookmark with the tag (2026-12-22) ---
+    if zsh -c "$prelude$fake_iterm
+        mkdir -p \"\$T/one\" \"\$T/it's two\" \"\$T/untagged\"
         bm one \"\$T/one\" --tag grp > /dev/null || exit 1
         bm two \"\$T/it's two\" --tag grp,x > /dev/null || exit 1
         bm other \"\$T/untagged\" > /dev/null || exit 1
@@ -225,23 +236,264 @@ test_bookmarks() {
         bm tabs > /dev/null 2>&1 && exit 1
         bm tabs nosuchtag > /dev/null 2>&1 && exit 1
         bm tabs grp --bogus > /dev/null 2>&1 && exit 1
-        ## outside iTerm2 it refuses and opens nothing
+        ## outside iTerm2 it refuses and opens nothing, dry run or not
         TERM_PROGRAM=Apple_Terminal bm tabs grp > /dev/null 2>&1 && exit 1
+        TERM_PROGRAM=Apple_Terminal bm tabs grp --dry > /dev/null 2>&1 && exit 1
         [[ ! -e \"\$OSA_LOG\" ]] || exit 1
         ## inside iTerm2: two tabs, each with its name and a cd to the quoted folder
-        TERM_PROGRAM=iTerm.app bm tabs grp > /dev/null 2>&1 || exit 1
+        bm tabs grp > /dev/null 2>&1 || exit 1
         [[ \"\$(grep -c '^on run argv\$' \"\$OSA_LOG\")\" == 2 ]] || exit 1
         grep -qxF 'one' \"\$OSA_LOG\" || exit 1
-        grep -qxF \"cd '\$T/it'\\\\''s two' && clear\" \"\$OSA_LOG\" || exit 1
+        ## the line typed into the tab: the cd, then the line that says bm opened it
+        grep -qxF \"cd '\$T/it'\\\\''s two' && \$(hello two)\" \"\$OSA_LOG\" || exit 1
+        ## the tab is opened the way a tab opened by hand is: no start command.
+        ## The script gets two arguments, the name and the line to type, and
+        ## the line after them is the start of the next tab's script.
+        grep -qF 'set newTab to (create tab with default profile)' \"\$OSA_LOG\" || exit 1
+        grep -qF 'NO_TMUX' \"\$OSA_LOG\" && exit 1
+        [[ \"\$(grep -A3 -xF 'end run' \"\$OSA_LOG\" | sed -n 2p)\" == 'one' ]] || exit 1
+        [[ \"\$(grep -A3 -xF 'end run' \"\$OSA_LOG\" | sed -n 4p)\" == '-e' ]] || exit 1
         ## --claude adds a claude start, named after the bookmark
         : > \"\$OSA_LOG\"
-        TERM_PROGRAM=iTerm.app bm tabs grp --claude > /dev/null 2>&1 || exit 1
-        grep -qF \"&& clear && claude --name 'one'\" \"\$OSA_LOG\" || exit 1
+        bm tabs grp --claude > /dev/null 2>&1 || exit 1
+        grep -qxF \"cd '\$T/one' && \$(hello one) && claude --name 'one'\" \"\$OSA_LOG\" || exit 1
         cleanup; exit 0
     " > /dev/null 2>&1; then
         pass_test "bm tabs opens one tab per local tagged bookmark, quotes the folder, and --dry opens nothing"
     else
         fail_test "bm tabs opened the wrong tabs, or opened one when it should not"
+    fi
+
+    ## --- bm tabs: a folder that already has a tab is skipped; --continue (2026-12-22) ---
+    ## The chat folder name is worked out here with sed, not with the code's
+    ## own expression, so the test does not just repeat the code.
+    if zsh -c "$prelude$fake_iterm
+        export BM_CLAUDE_PROJECTS=\"\$T/projects\"
+        mkdir -p \"\$T/one\" \"\$T/it's two\"
+        bm one \"\$T/one\" --tag grp > /dev/null || exit 1
+        bm two \"\$T/it's two\" --tag grp > /dev/null || exit 1
+        ## iTerm2 says a tab already sits in one's folder: only two opens
+        print -r -- \"w|1|/dev/ttys001|zsh|\$T/one\" > \"\$OSA_OPEN\"
+        out=\$(bm tabs grp --dry) || exit 1
+        print -r -- \"\$out\" | grep -q '^   one  *already open' || exit 1
+        print -r -- \"\$out\" | grep -q '^   two  */' || exit 1
+        [[ ! -e \"\$OSA_LOG\" ]] || exit 1
+        bm tabs grp --claude > /dev/null 2>&1 || exit 1
+        [[ \"\$(grep -c '^on run argv\$' \"\$OSA_LOG\")\" == 1 ]] || exit 1
+        grep -qF \"claude --name 'two'\" \"\$OSA_LOG\" || exit 1
+        grep -qF \"claude --name 'one'\" \"\$OSA_LOG\" && exit 1
+        ## iTerm2 gives no list: stop and open nothing, never open doubles on a guess
+        rm \"\$OSA_OPEN\" \"\$OSA_LOG\"
+        bm tabs grp > /dev/null 2>&1 && exit 1
+        [[ ! -e \"\$OSA_LOG\" ]] || exit 1
+        ## --continue: one has a saved chat and picks it up; two has none and starts new
+        : > \"\$OSA_OPEN\"
+        chats=\"\$T/projects/\$(print -r -- \"\$T/one\" | sed 's/[^A-Za-z0-9]/-/g')\"
+        mkdir -p \"\$chats\"; : > \"\$chats/chat.jsonl\"
+        bm tabs grp --continue > /dev/null 2>&1 || exit 1
+        grep -qxF \"cd '\$T/one' && \$(hello one) && claude --continue\" \"\$OSA_LOG\" || exit 1
+        grep -qF \"still open.' && claude --name 'two'\" \"\$OSA_LOG\" || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm tabs skips a folder that already has a tab, stops when iTerm2 gives no list, and --continue picks up a saved chat"
+    else
+        fail_test "bm tabs opened a second tab in an open folder, opened on a guess, or --continue chose wrong"
+    fi
+
+    ## --- bm tab, bm tabs ls / save / restore: tabs and their Claude sessions (2026-12-22) ---
+    ## bm tab was named bm go on its first day.
+    ## A fake claude prints \$CLAUDE_JSON. A fake ps gives pid 111 the tty
+    ## ttys001, 222 ttys002 and 333 ttys003. jq is the real one. The yes/no
+    ## question of restore is answered yes.
+    if zsh -c "$prelude$fake_iterm
+        export BOOKMARK_TABS=\"\$T/tabs.txt\" CLAUDE_JSON=\"\$T/claude.json\"
+        _bm_confirm() { return 0; }
+        print -r -- '#!/bin/sh' > \"\$T/bin/claude\"
+        print -r -- 'cat \"\$CLAUDE_JSON\"' >> \"\$T/bin/claude\"
+        print -r -- '#!/bin/sh' > \"\$T/bin/ps\"
+        print -r -- 'case \"\$*\" in *\"-p 111\") echo ttys001 ;; *\"-p 222\") echo ttys002 ;; *\"-p 333\") echo ttys003 ;; esac' >> \"\$T/bin/ps\"
+        chmod +x \"\$T/bin/claude\" \"\$T/bin/ps\"; rehash
+        mkdir -p \"\$T/one\" \"\$T/two\" \"\$T/three\"
+        bm one \"\$T/one\" > /dev/null || exit 1
+        bm two \"\$T/two\" > /dev/null || exit 1
+        bm three \"\$T/three\" > /dev/null || exit 1
+        ## three tabs; tabs 2 and 3 sit in the SAME folder. The arguments say what runs in each.
+        fake_tabs() { print -r -- \"w|1|/dev/ttys001|\$1|\$T/one\"; print -r -- \"w|2|/dev/ttys002|\$2|\$T/two\"; print -r -- \"w|3|/dev/ttys003|\$3|\$T/two\"; }
+        fake_tabs claude claude claude > \"\$OSA_OPEN\"
+        print -r -- '[{\"pid\":111,\"status\":\"busy\",\"sessionId\":\"aaaa-1\"},{\"pid\":222,\"status\":\"idle\",\"sessionId\":\"cccc-2\"},{\"pid\":333,\"status\":\"busy\",\"sessionId\":\"dddd-3\"},{\"kind\":\"background\",\"sessionId\":\"eeee-4\"}]' > \"\$CLAUDE_JSON\"
+        ## ls: tab number, what runs, Claude's status, the bookmark's name
+        out=\$(bm tabs ls) || exit 1
+        print -r -- \"\$out\" | grep -Eq '^ +1 +claude +busy +one\$' || exit 1
+        print -r -- \"\$out\" | grep -Eq '^ +2 +claude +idle +two\$' || exit 1
+        print -r -- \"\$out\" | grep -q '3 tabs, 3 with a Claude session' || exit 1
+        ## tab: the open tab is selected by its tty, and no new tab opens
+        bm tab two > /dev/null || exit 1
+        grep -q 'tell tab tabNumber of w to select' \"\$OSA_LOG\" || exit 1
+        grep -qxF '/dev/ttys002' \"\$OSA_LOG\" || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" && exit 1
+        ## a bookmark no tab is in: a new tab opens in its folder
+        : > \"\$OSA_LOG\"
+        bm tab three > /dev/null || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three)\" \"\$OSA_LOG\" || exit 1
+        bm tab nosuch > /dev/null 2>&1 && exit 1
+        ## outside iTerm2 it refuses, and nothing is selected or opened
+        : > \"\$OSA_LOG\"
+        TERM_PROGRAM=Apple_Terminal bm tab two > /dev/null 2>&1 && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## tab and tabs are one letter apart. Each names the other when it is
+        ## given the other's word, and nothing is opened or selected on the way.
+        bm tag one grp > /dev/null || exit 1
+        out=\$(bm tab grp 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tabs grp'* ]] || exit 1
+        out=\$(bm tab ls 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tabs ls'* ]] || exit 1
+        out=\$(bm tabs two 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tab two'* ]] || exit 1
+        out=\$(bm tabs nosuchtag 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tags'* ]] || exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## the old name, bm go: it points to bm tab, and it saves no bookmark
+        ## called go, not even from a folder that holds one of the name given
+        out=\$(cd \"\$T\" && bm go two 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tab two'* ]] || exit 1
+        grep -q '^go|' \"\$BOOKMARKS_FILE\" && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## save: one line per tab, in tab order
+        bm tabs save > /dev/null || exit 1
+        want=\$(printf '%s\n' \"aaaa-1|\$T/one\" \"cccc-2|\$T/two\" \"dddd-3|\$T/two\")
+        [[ \"\$(< \"\$BOOKMARK_TABS\")\" == \"\$want\" ]] || exit 1
+        ## after a reboot the tabs are back at a prompt and no claude runs.
+        ## A save made now must keep every remembered session.
+        fake_tabs zsh zsh zsh > \"\$OSA_OPEN\"
+        print -r -- '[]' > \"\$CLAUDE_JSON\"
+        bm tabs save > /dev/null || exit 1
+        [[ \"\$(< \"\$BOOKMARK_TABS\")\" == \"\$want\" ]] || exit 1
+        ## restore --dry types nothing
+        : > \"\$OSA_LOG\"
+        bm tabs restore --dry > /dev/null || exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## the question is answered no: nothing is typed
+        _bm_confirm() { return 1; }
+        bm tabs restore > /dev/null 2>&1 && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        _bm_confirm() { return 0; }
+        ## restore: each tab gets its OWN session, the two in one folder too
+        bm tabs restore > /dev/null || exit 1
+        [[ \"\$(grep -c '^on run argv\$' \"\$OSA_LOG\")\" == 3 ]] || exit 1
+        grep -A1 -xF '/dev/ttys001' \"\$OSA_LOG\" | grep -qxF 'claude --resume aaaa-1' || exit 1
+        grep -A1 -xF '/dev/ttys002' \"\$OSA_LOG\" | grep -qxF 'claude --resume cccc-2' || exit 1
+        grep -A1 -xF '/dev/ttys003' \"\$OSA_LOG\" | grep -qxF 'claude --resume dddd-3' || exit 1
+        ## left alone: a tab that runs something else (1), a tab where claude runs again (2)
+        fake_tabs vim zsh zsh > \"\$OSA_OPEN\"
+        print -r -- '[{\"pid\":222,\"status\":\"busy\",\"sessionId\":\"ffff-9\"}]' > \"\$CLAUDE_JSON\"
+        : > \"\$OSA_LOG\"
+        bm tabs restore > /dev/null || exit 1
+        [[ \"\$(grep -c '^on run argv\$' \"\$OSA_LOG\")\" == 1 ]] || exit 1
+        grep -qxF 'claude --resume dddd-3' \"\$OSA_LOG\" || exit 1
+        ## a hand-edited line that is not a session id is never typed into a shell
+        print -r -- \"x;touch \$T/pwned|\$T/one\" > \"\$BOOKMARK_TABS\"
+        fake_tabs zsh zsh zsh > \"\$OSA_OPEN\"; print -r -- '[]' > \"\$CLAUDE_JSON\"; : > \"\$OSA_LOG\"
+        bm tabs restore > /dev/null 2>&1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## iTerm2 reports no tabs at all, or gives no list: save fails and
+        ## the file stays as it was. A good save is never replaced by an empty one.
+        before=\$(< \"\$BOOKMARK_TABS\"); : > \"\$OSA_OPEN\"
+        bm tabs save > /dev/null 2>&1 && exit 1
+        [[ \"\$(< \"\$BOOKMARK_TABS\")\" == \"\$before\" ]] || exit 1
+        rm \"\$OSA_OPEN\"
+        bm tabs save > /dev/null 2>&1 && exit 1
+        [[ \"\$(< \"\$BOOKMARK_TABS\")\" == \"\$before\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm tab selects the open tab and names bm tabs when given its word; bm tabs ls shows Claude's status; save keeps sessions across a reboot; restore gives each tab its own and types nothing unsafe"
+    else
+        fail_test "bm tab, bm tabs ls, save or restore is wrong"
+    fi
+
+    ## --- the list and the menu: group, mark and order for every kind of row (2026-12-23) ---
+    ## The rows are written straight into the file, one of each kind: a
+    ## folder here, a folder missing here, one for all Macs, one with no
+    ## scope, a folder on another Mac, a remote host, and a remote host that
+    ## belongs to another Mac (never listed).
+    if zsh -c "$prelude
+        mkdir -p \"\$T/ok\"
+        printf '%s\n' \
+           \"low|\$T/ok|1|0||thishost\" \
+           \"gone|\$T/nope|5|0|t1|thishost\" \
+           \"top|\$T/ok|9|0|t1|any\" \
+           \"bare|\$T/ok|0|0||\" \
+           \"far|/Users/x|3|0||marks-macbook-pro\" \
+           \"box|host1:/var|2|0|t1|any\" \
+           \"hidden|host2:/x|8|0|t1|marks-macbook-pro\" > \"\$BOOKMARKS_FILE\"
+        ## the list cut down to heading, or mark and name, in the order shown
+        shape() { grep -E '^  (✓|✗|⇄|THIS MAC|OTHER MACS|REMOTE HOSTS)' | awk '{ print \$1, \$2 }' | paste -sd'|' -; }
+        [[ \"\$(bml | shape)\" == 'THIS MAC|✓ top|✗ gone|✓ low|✓ bare|OTHER MACS|⇄ far|REMOTE HOSTS|⇄ box' ]] || exit 1
+        ## with a tag: a group that has no row left gets no heading
+        [[ \"\$(bml t1 | shape)\" == 'THIS MAC|✓ top|✗ gone|REMOTE HOSTS|⇄ box' ]] || exit 1
+        bml | grep -q 'hidden' && exit 1
+        bml | grep -E '^  ✓ top ' | grep -qF '[t1]  (all Macs)  (used 9)' || exit 1
+        bml | grep -E '^  ⇄ far ' | grep -qF '@mbp  (used 3)' || exit 1
+        bml | grep -E '^  ✓ bare ' | grep -Eq 'all Macs|used' && exit 1
+        ## the menu gets the same rows in the same order
+        fzf() { command cat > \"\$T/menu\"; return 1; }
+        bm > /dev/null 2>&1
+        want=\$(printf '%s\t%s\t%s\t%s\n' '✓ @any' top \"\$T/ok\" t1  '✗ @thishost' gone \"\$T/nope\" t1  '✓ @thishost' low \"\$T/ok\" -  '✓ @any' bare \"\$T/ok\" -  '⇄ @mbp' far /Users/x -  '⇄ @any' box host1:/var t1)
+        [[ \"\$(< \"\$T/menu\")\" == \"\$want\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm ls and the menu: every kind of row is in its group, with its mark, most used first; a remote host of another Mac is never listed"
+    else
+        fail_test "bm ls or the menu has a row in the wrong group, with the wrong mark or order, or lists a hidden one"
+    fi
+
+    ## --- nothing left in the shell, no question answers itself, a colon in a name, bm back per shell (2026-12-23) ---
+    if zsh -c "$prelude
+        mkdir -p \"\$T/one\" \"\$T/two\" \"\$T/start\" \"\$T/elsewhere\"
+        bm one \"\$T/one\" > /dev/null || exit 1
+        bm onetwo \"\$T/two\" > /dev/null || exit 1
+        ## the commands that loop over the file leave no variable behind.
+        ## 'bm on' matches two names, so it runs the loop that lists matches.
+        _describe() { :; }
+        V=(name target count ts tags scope extra rest n t c tg sc dir)
+        unset \$V 2> /dev/null
+        bml > /dev/null; bmstats > /dev/null; bmcheck > /dev/null; bm prune > /dev/null 2>&1
+        bm on > /dev/null 2>&1
+        _bm_names_desc
+        for v in \$V; do (( \${(P)+v} )) && exit 1; done
+        ## a question that cannot be asked is a no, even after an old yes.
+        ## This read fails the way the real one does with no terminal: it
+        ## returns 1 and leaves REPLY as it was.
+        read() { [[ \"\$1\" == -q ]] && return 1; builtin read \"\$@\"; }
+        REPLY=y; _bm_confirm 'anything' > /dev/null 2>&1 && exit 1
+        REPLY=y; bmrm one > /dev/null 2>&1 && exit 1
+        _bm_exists one || exit 1
+        REPLY=y; bm one \"\$T/start\" > /dev/null 2>&1 && exit 1
+        [[ \"\$(_bm_get one | cut -d'|' -f2)\" == \"\$T/one\" ]] || exit 1
+        rmdir \"\$T/two\"
+        REPLY=y; bm prune > /dev/null 2>&1 && exit 1
+        _bm_exists onetwo || exit 1
+        unfunction read
+        ## a name with a colon reaches completion with the colon quoted
+        bm 'a:b' \"\$T/one\" > /dev/null || exit 1
+        _describe() { print -rl -- \"\${(@P)2}\" > \"\$T/words\"; }
+        _bm_names_desc
+        grep -qxF \"a\\\\:b:\$T/one\" \"\$T/words\" || exit 1
+        ## bm back goes to this shell's own place, not to the one another
+        ## tab wrote into the shared file
+        cd \"\$T/start\"; bm one > /dev/null || exit 1
+        print -r -- \"\$T/elsewhere\" > \"\$BOOKMARK_STACK\"
+        bm back > /dev/null || exit 1
+        [[ \"\$PWD\" == \"\$T/start\" ]] || exit 1
+        ## a shell that has not jumped yet falls back to the file
+        unset _BM_BACK
+        bm back > /dev/null || exit 1
+        [[ \"\$PWD\" == \"\$T/elsewhere\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm leaves no loop variable in the shell; a question that cannot be asked is a no; a colon in a name is quoted for completion; bm back is per shell"
+    else
+        fail_test "bm left a variable behind, took an old yes for an answer, cut a name at its colon, or bm back went to another tab's place"
     fi
 
     ## --- _bm_host folds a macOS "-N" rename back onto a known Mac (2026-12-14) ---
