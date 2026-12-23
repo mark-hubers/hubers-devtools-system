@@ -101,7 +101,10 @@ Mark decides.
       its first prompt and tell CLAUDE-HOME.
       Still open, Mark's call, CLAUDE-HOME's fix: group GH in the chat DB at
       search time (8 folder labels hold GH work today).
-- [ ] `rclaude <host> -j` lists a background row that never got a prompt as
+- [x] (2026-12-23, fixed in `hubers-devtools-remote/bin/rclaude`: a background
+      row with no chat file is left out. From the MacBook: 8 rows with the check
+      disabled, 7 with it, the spare still alive.)
+      `rclaude <host> -j` listed a background row that never got a prompt as
       a session to join. Seen 2026-12-23: two `claude bg-spare` rows made by the
       background supervisor (state blocked, job file intent empty, detail
       "(idle — send a prompt to start)"), both with folder `gh_wf_core` though
