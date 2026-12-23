@@ -115,9 +115,16 @@ The auto-attach from 2026-09-09 was removed on Mark's call after it failed on
 | A local session with native iTerm2 tabs | `tat <name>` |
 | The same on the Studio, over ssh | `tstudio <name>` |
 | List sessions here or on another Mac | `tls [host]` |
-| Claude on the Studio from the road | `rclaude studio` (plain tmux over mosh) |
-| A Claude the other Mac can take over live | `tclaude [name]` in the tab (plain tmux, one session per name) |
-| Take that session over from the other Mac | `rclaude studio -a NAME`, list with `rclaude studio -l` |
+| **Join a Claude that already runs on the Studio** | **`rclaude studio -j`**: pick list, then Claude Code's own `claude attach`. No tmux |
+| A new Claude on the Studio from the road | `rclaude studio DIR` (plain tmux over mosh) |
+| Fallback: a Claude in tmux the other Mac can take over | `tclaude [name]`, then `rclaude studio -a NAME` |
+
+**Reaching a running Claude session does not need tmux** (measured 2026-12-23,
+v2.1.357). `/bg` or left arrow on an empty prompt moves a session to the
+background with no restart. `claude attach ID` opens it from any terminal on
+that Mac, also over ssh. A session still open in a tab comes through as a copy
+(`claude --bg --resume`). `rclaude <host> -j` wraps it. Details and limits:
+`hubers-devtools-remote/HANDOFF.md`.
 
 **Never run Claude in a `tmux -CC` window** (`tat`, `tstudio`). Claude's
 fullscreen display is not supported there; it broke scrollback about 500 lines
@@ -131,9 +138,10 @@ on both Macs (claude.ai/code or the phone app).
 **A claude started in a plain ssh session cannot log in** (macOS will not let ssh
 read the login keychain; measured 2026-12-23). It can inside a tmux server that
 was born in the desktop session. `hubers-devtools-remote` keeps one such server
-per Mac with a launchd job (`tmux-home`, session `home`, no window). So from a
-terminal: ssh in, `tmux attach -t home`, then `claude --resume --fork-session` in
-the project folder. `tmux-home status` says whether the server is a good door.
+per Mac with a launchd job (`tmux-home`, session `home`, no window). That is
+for starting a NEW claude from the road (`rclaude studio DIR`). To reach one
+that already runs, use `rclaude studio -j`, which starts nothing in the ssh
+shell. `tmux-home status` says whether the server is a good door.
 
 `_devtools_tmux-persist.zsh` only defines functions. `tests/test-runner.sh tmux`
 plants the old auto-attach line in a copy and checks that it gets caught.
