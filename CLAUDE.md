@@ -116,6 +116,13 @@ The auto-attach from 2026-09-09 was removed on Mark's call after it failed on
 | The same on the Studio, over ssh | `tstudio <name>` |
 | List sessions here or on another Mac | `tls [host]` |
 | Claude on the Studio from the road | `rclaude studio` (plain tmux over mosh) |
+| A Claude the other Mac can take over live | `tclaude [name]` in the tab (plain tmux, one session per name) |
+| Take that session over from the other Mac | `rclaude studio -a NAME`, list with `rclaude studio -l` |
+
+**Never run Claude in a `tmux -CC` window** (`tat`, `tstudio`). Claude's
+fullscreen display is not supported there; it broke scrollback about 500 lines
+up for three months. Plain tmux is fine, and `.tmux.conf` has the three lines
+the Claude Code docs ask for (`extended-keys`, `extkeys`, `allow-passthrough`).
 
 Reaching a Claude session that runs in a plain tab on the other Mac does not need
 tmux in the tabs: `remoteControlAtStartup` is `true` in `~/.claude/settings.json`
