@@ -16,7 +16,10 @@
 #   bm tabs <tag> [--claude | --continue] [--dry]
 #                             One iTerm2 tab per bookmark with that tag; a
 #                             folder that already has a tab is skipped
-#   bm tab                    Pick a bookmark from a menu, then as below
+#   bm tab                    Pick a bookmark from a menu. It shows each one's
+#                             tab and the AI tool in it (claude, copilot).
+#                             Where nothing runs it offers a short list of
+#                             things to start: ~/.zsh/bookmarks-start.txt
 #   bm tab <name> [--claude]  Go to the iTerm2 tab already in that folder,
 #                             or open one. --claude also starts claude in it
 #                             (tab = one bookmark's tab. tabs = all of them)
@@ -72,6 +75,13 @@
 # -- Respect a pre-set location (tests point these at a temp dir)
 BOOKMARKS_FILE="${BOOKMARKS_FILE:-${HOME}/.zsh/bookmarks.txt}"
 BOOKMARK_STACK="${BOOKMARK_STACK:-${HOME}/.zsh/bookmark_stack.txt}"
+# -- What `bm tab` offers to start in a tab where nothing runs. His file:
+# -- written once with two rows, never written again.
+BM_START_FILE="${BM_START_FILE:-${HOME}/.zsh/bookmarks-start.txt}"
+# -- The AI tools, by the job name iTerm2 gives for a tab. A new one is one
+# -- more word here. (opencode is not installed on either Mac, so that word
+# -- has never met a real tab.)
+typeset -ga BM_AI_TOOLS=(claude copilot opencode)
 # -- Where Claude Code keeps each folder's saved chats (bm tabs --continue)
 BM_CLAUDE_PROJECTS="${BM_CLAUDE_PROJECTS:-${HOME}/.claude/projects}"
 # -- Which Claude session ran in which tab (bm tabs save / restore)
@@ -428,7 +438,11 @@ FILTER / ORGANISE:
   bm scope <name> here|any|<host>
 
 TABS (iTerm2 only):
-  bm tab                     Pick a bookmark from a menu, then as below
+  bm tab                     Pick a bookmark from a menu. It shows each one's
+                             tab and the AI tool in it (claude, copilot).
+                             Where nothing runs it offers a short list of
+                             things to start. That list and the args are
+                             yours: ~/.zsh/bookmarks-start.txt
   bm tab <name>              Go to the tab already in that bookmark's folder
                              (opens one if there is none)
      ... --claude            Also start claude in it, named after the bookmark.
@@ -777,8 +791,72 @@ _bm_claude_cmd() {
    if [[ "$start" == "continue" ]] && _bm_has_chat "$target"; then
       print -r -- "claude --continue"
    else
-      print -r -- "claude --name $(_bm_shquote "$name")"
+      # -- His args, from his start file. A file with no claude row still
+      # -- gets a plain named claude: --claude must not come up empty.
+      _bm_start_cmd claude "$name" || print -r -- "claude --name $(_bm_shquote "$name")"
    fi
+}
+
+# -- The start file's rows, cleaned: label|command, one per line. A comment,
+# -- an empty line, a line with no bar, an empty command and a label that is
+# -- not a plain word are all skipped. The file is written first when it is
+# -- not there, with a row for each AI tool that takes a session name
+# -- (copilot --name: its own --help, v1.0.129, read 2026-12-23).
+_bm_start_rows() {
+   if [[ ! -e "$BM_START_FILE" ]]; then
+      command mkdir -p "${BM_START_FILE:h}" 2> /dev/null
+      {
+         print -r -- "# What \`bm tab\` offers to start in a tab where nothing runs."
+         print -r -- "#"
+         print -r -- "#    label | command"
+         print -r -- "#"
+         print -r -- "# The command is typed into the tab as written here."
+         print -r -- "# {name} becomes the bookmark's name, in quotes."
+         print -r -- "# The claude row is also what \`bm tab NAME --claude\` runs."
+         print -r -- "# A line that starts with # is skipped. Yours to change: bm never"
+         print -r -- "# writes this file again."
+         print -r -- ""
+         print -r -- "claude  | claude --name {name}"
+         print -r -- "copilot | copilot --name {name}"
+      } > "$BM_START_FILE" 2> /dev/null
+   fi
+   [[ -r "$BM_START_FILE" ]] || return 0
+   local line label cmd
+   while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" == *'|'* ]] || continue
+      label="${${line%%|*}//[[:space:]]/}"
+      cmd="${line#*|}"
+      # -- trim the spaces around the command, keep the ones inside it
+      cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+      cmd="${cmd%"${cmd##*[![:space:]]}"}"
+      [[ "$label" =~ '^[A-Za-z0-9_-]+$' && -n "$cmd" ]] || continue
+      print -r -- "$label|$cmd"
+   done < "$BM_START_FILE"
+}
+
+# -- The command for one label, with the bookmark's name filled in. Fails
+# -- when the file has no such row.
+# -- Usage: _bm_start_cmd <label> <bookmark name>
+_bm_start_cmd() {
+   local label="$1" name="$2" row quoted
+   quoted="$(_bm_shquote "$name")"
+   for row in "${(@f)$(_bm_start_rows)}"; do
+      [[ "${row%%|*}" == "$label" ]] || continue
+      row="${row#*|}"
+      print -r -- "${row//\{name\}/$quoted}"
+      return 0
+   done
+   return 1
+}
+
+# -- Which AI tool is this job name? Prints its name. Fails for anything
+# -- else. iTerm2 gives the program's name, so the test is the name's start.
+_bm_ai_of_job() {
+   local job="$1" tool
+   for tool in "${BM_AI_TOOLS[@]}"; do
+      [[ "$job" == ${tool}* ]] && { print -r -- "$tool"; return 0; }
+   done
+   return 1
 }
 
 # -- Open one tab. <start> says what runs in it: nothing, "new" for a new
@@ -796,11 +874,18 @@ _bm_claude_cmd() {
 # -- The tab is opened the way a tab opened by hand is. Until 2026-12-23 it
 # -- was started with NO_TMUX=1, to keep it out of the tmux that every new
 # -- tab then started by itself. Nothing starts tmux by itself any more.
+# -- <run> is a whole command to start in it, picked from the start list.
+# -- It wins over <start>.
+# -- Usage: _bm_open_tab <name> <folder> [start] [run]
 _bm_open_tab() {
-   local name="$1" target="$2" start="$3"
+   local name="$1" target="$2" start="$3" run_cmd="$4"
    local hello="bm: this is a NEW tab, opened for $name. The tab you were in is still open."
    local cmd="cd $(_bm_shquote "$target") && echo $(_bm_shquote "$hello")"
-   [[ -n "$start" ]] && cmd+=" && $(_bm_claude_cmd "$name" "$target" "$start")"
+   if [[ -n "$run_cmd" ]]; then
+      cmd+=" && $run_cmd"
+   elif [[ -n "$start" ]]; then
+      cmd+=" && $(_bm_claude_cmd "$name" "$target" "$start")"
+   fi
    command osascript \
       -e 'on run argv' \
       -e '   tell application "iTerm2"' \
@@ -894,11 +979,68 @@ _bm_session_f() {
    done
 }
 
+# -- The tty of this shell. Its own function so the tests can say "no tty":
+# -- run in an iTerm2 tab, they would otherwise rename that tab.
+_bm_this_tty() {
+   print -r -- "$TTY"
+}
+
+# -- After a jump: the iTerm2 tab this shell sits in takes the name of where
+# -- it now is. A tab opened for gh_platform that jumped to melanoma went on
+# -- saying gh_platform (Mark, 2026-12-24).
+# -- A tab with a title typed by hand is left alone: that title is his, and
+# -- it is what the tab bar shows anyway.
+# -- The script finds the tab by its tty. That took 517 ms with 17 tabs, so
+# -- it runs behind the jump, in a subshell so the shell prints no job line.
+# -- The title escape codes (OSC 0, 1, 2) were tried twice and move nothing
+# -- on this profile.
+# -- Only a jump made with bm does this. A plain cd does not.
+# -- Usage: _bm_tab_follow <name>
+_bm_tab_follow() {
+   local name="$1" tty
+   [[ "$TERM_PROGRAM" == "iTerm.app" && -n "$name" ]] || return 0
+   tty="$(_bm_this_tty)"
+   [[ "$tty" == /dev/* ]] || return 0
+   (
+      command osascript \
+         -e 'on run argv' \
+         -e '   tell application "iTerm2"' \
+         -e '      repeat with w in windows' \
+         -e '         repeat with t in tabs of w' \
+         -e '            repeat with s in sessions of t' \
+         -e '               tell s' \
+         -e '                  if tty is (item 1 of argv) then' \
+         -e '                     set typed to ""' \
+         -e '                     try' \
+         -e '                        set typed to (variable named "tab.titleOverride")' \
+         -e '                     end try' \
+         -e '                     if typed is missing value then set typed to ""' \
+         -e '                     if typed is "" then set name to (item 2 of argv)' \
+         -e '                     return' \
+         -e '                  end if' \
+         -e '               end tell' \
+         -e '            end repeat' \
+         -e '         end repeat' \
+         -e '      end repeat' \
+         -e '   end tell' \
+         -e 'end run' \
+         "$tty" "$name" > /dev/null 2>&1 &
+   )
+   return 0
+}
+
 # -- What to call a folder: its bookmark's name, or the folder itself
 _bm_name_for_folder() {
    local name
    name="$(BM_T="$1" command awk -F'|' '$2 == ENVIRON["BM_T"] { print $1; exit }' "$BOOKMARKS_FILE" 2> /dev/null)"
    print -r -- "${name:-${1/#$HOME/~}}"
+}
+
+# -- Is this job name a shell sitting at its prompt? Only such a tab is
+# -- typed into. One place for the test, so the menu, `bm tab --claude` and
+# -- the question after a pick cannot disagree about it.
+_bm_job_is_shell() {
+   [[ "$1" == (zsh|-zsh|bash|-bash) ]]
 }
 
 # -- A menu of the bookmarks that are folders on this Mac, each with the
@@ -909,39 +1051,103 @@ _bm_name_for_folder() {
 # -- Usage: _bm_tab_pick <tab rows> <start>
 _bm_tab_pick() {
    local tab_rows="$1" start="$2"
-   local row
-   local -a open_folders open_numbers
+   local sessions
+   sessions="$(_bm_claude_sessions)"
+   # -- Third column, for a bookmark that has a tab: what runs in it.
+   # --    claude idle | claude busy   Claude's own word for its session
+   # --    claude | copilot | ...      an AI tool runs, and gave no word.
+   # --                                Only Claude reports idle and busy
+   # --    no AI                       a shell prompt: something can be started
+   # --    runs <job>                  something else has the tab
+   local row job session_state ai_tool
+   local -a open_folders open_numbers open_runs
    for row in "${(@f)tab_rows}"; do
       [[ -n "$row" ]] || continue
       open_folders+=("$(_bm_tab_f "$row" 5)")
       open_numbers+=("$(_bm_tab_f "$row" 2)")
+      job="$(_bm_tab_f "$row" 4)"
+      session_state="$(_bm_session_f "$sessions" "$(_bm_tab_f "$row" 3)" 2)"
+      if [[ -n "$session_state" ]]; then
+         open_runs+=("claude $session_state")
+      elif ai_tool="$(_bm_ai_of_job "$job")"; then
+         open_runs+=("$ai_tool")
+      elif _bm_job_is_shell "$job"; then
+         open_runs+=("no AI")
+      else
+         open_runs+=("runs $job")
+      fi
    done
 
-   local line menu="" i
+   local line menu="" i width=0
    local -a parts
    while IFS= read -r line; do
       parts=("${(@s:|:)line}")
       [[ -d "${parts[2]}" ]] || continue
+      (( ${#parts[1]} > width )) && width=${#parts[1]}
       # -- (Ie) = position of an exact match, 0 when no tab is in the folder
       i=${open_folders[(Ie)${parts[2]}]}
       if (( i )); then
-         menu+="${parts[1]}"$'\t'"tab ${open_numbers[$i]}"$'\n'
+         menu+="${parts[1]}"$'\t'"tab ${open_numbers[$i]}"$'\t'"${open_runs[$i]}"$'\n'
       else
          menu+="${parts[1]}"$'\t'"-"$'\n'
       fi
    done < <(_bm_rows | command sort -t'|' -k1,1)
    [[ -n "$menu" ]] || { echo "❌ No bookmark on this Mac is a folder" >&2; return 1; }
 
+   # -- What is shown: name<TAB>one line of text. The three columns are
+   # -- packed as close as the longest name allows. With a tab stop per
+   # -- column the Claude word sat at column 52, a long way to look
+   # -- sideways. The name before the TAB is what comes back.
+   local shown
+   shown="$(print -rn -- "$menu" | command awk -F'\t' -v w="$width" '{
+      text = sprintf("%-*s  %-6s  %s", w, $1, $2, $3)
+      sub(/ +$/, "", text)
+      print $1 "\t" text
+   }')"
+
    if ! command -v fzf &> /dev/null; then
       echo "Usage: bm tab <name> [--claude]     The names (install fzf to pick from a menu):" >&2
-      print -rn -- "$menu" | command awk -F'\t' '{ printf "   %-24s %s\n", $1, $2 }' >&2
+      print -r -- "$shown" | command awk -F'\t' '{ print "   " $2 }' >&2
       return 1
    fi
    local header="Enter = go to its tab, or open one"
    [[ -n "$start" ]] && header="Enter = go to its tab, or open one. Claude starts in it"
    local pick
-   pick="$(print -rn -- "$menu" | fzf --height=60% --reverse --delimiter='\t' --with-nth=1,2 --tabstop=26 \
+   pick="$(print -r -- "$shown" | fzf --height=60% --reverse --delimiter='\t' --with-nth=2 \
       --prompt='tab> ' --header="$header")"
+   [[ -n "$pick" ]] || return 1
+   print -r -- "${pick%%$'\t'*}"
+}
+
+# -- A short list of what to start in a tab where nothing runs. The rows
+# -- come from his start file, with the bookmark's name filled in, under a
+# -- first row that starts nothing. So Enter, Enter is a plain jump, and a
+# -- start is always a choice he made. Prints the label picked, or "-" for
+# -- the first row. Fails when the list is closed with Escape.
+# -- Usage: _bm_start_pick <bookmark name> <where: "tab 12" or "a new tab">
+_bm_start_pick() {
+   local name="$1" where="$2"
+   local row label quoted width=1
+   local -a labels cmds
+   quoted="$(_bm_shquote "$name")"
+   for row in "${(@f)$(_bm_start_rows)}"; do
+      [[ -n "$row" ]] || continue
+      label="${row%%|*}"
+      labels+=("$label")
+      cmds+=("${${row#*|}//\{name\}/$quoted}")
+      (( ${#label} > width )) && width=${#label}
+   done
+
+   local shown i
+   shown="-"$'\t'"${(r:$width:)${:--}}  just go there"
+   for (( i = 1; i <= ${#labels}; i++ )); do
+      shown+=$'\n'"${labels[$i]}"$'\t'"${(r:$width:)labels[$i]}  ${cmds[$i]}"
+   done
+
+   local pick
+   pick="$(print -r -- "$shown" | fzf --height=40% --reverse --delimiter='\t' --with-nth=2 \
+      --prompt='start> ' \
+      --header="Nothing runs in $name ($where). Start what?"$'\n'"This list is yours: ${BM_START_FILE/#$HOME/~}")"
    [[ -n "$pick" ]] || return 1
    print -r -- "${pick%%$'\t'*}"
 }
@@ -971,10 +1177,17 @@ _bm_tab() {
    # -- No name given: pick one from a menu. Nobody should have to remember
    # -- 36 names (Mark, 2026-12-23). The tab list read for the menu is kept
    # -- and used again below, so iTerm2 is asked once.
-   local tab_rows=""
+   # -- offer = 1 after a pick from the menu with no --claude. Then, where
+   # -- nothing runs and something could be started, he gets the short list
+   # -- from his start file. A name typed by hand gets no list: `bm tab NAME`
+   # -- stays a plain jump.
+   # -- run_label and run_cmd are what he picked there. They win over --claude,
+   # -- which cannot be set at the same time.
+   local tab_rows="" offer=0 run_label="" run_cmd=""
    if [[ -z "$name" ]]; then
       tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
       name="$(_bm_tab_pick "$tab_rows" "$start")" || return 1
+      [[ -z "$start" ]] && offer=1
    fi
    name="$(_bm_trim_name "$name")"
 
@@ -1005,30 +1218,49 @@ _bm_tab() {
    fi
    for row in "${(@f)tab_rows}"; do
       [[ "$(_bm_tab_f "$row" 5)" == "$target" ]] || continue
-      _bm_select_tab "$(_bm_tab_f "$row" 3)" || { echo "❌ Could not switch to tab $(_bm_tab_f "$row" 2)"; return 1; }
-      echo "✅ $name is tab $(_bm_tab_f "$row" 2)"
-      [[ -n "$start" ]] || return 0
-      # -- The same test `bm tabs restore` uses before it types into a tab
       local job
       job="$(_bm_tab_f "$row" 4)"
-      case "$job" in
-         claude*)
+      # -- Asked HERE, before the switch: after it this tab is out of sight
+      # -- and the list would sit where nobody is looking. Escape in the
+      # -- list stops everything, the switch too.
+      if (( offer )) && _bm_job_is_shell "$job"; then
+         run_label="$(_bm_start_pick "$name" "tab $(_bm_tab_f "$row" 2)")" || return 1
+         [[ "$run_label" == "-" ]] || run_cmd="$(_bm_start_cmd "$run_label" "$name")"
+      fi
+      _bm_select_tab "$(_bm_tab_f "$row" 3)" || { echo "❌ Could not switch to tab $(_bm_tab_f "$row" 2)"; return 1; }
+      echo "✅ $name is tab $(_bm_tab_f "$row" 2)"
+      if [[ -n "$run_cmd" ]]; then
+         _bm_type_in_tab "$(_bm_tab_f "$row" 3)" "$run_cmd" || { echo "❌ Could not type into that tab"; return 1; }
+         echo "   Started $run_label in it"
+         return 0
+      fi
+      [[ -n "$start" ]] || return 0
+      # -- The same test `bm tabs restore` uses before it types into a tab
+      local ai_tool
+      if ai_tool="$(_bm_ai_of_job "$job")"; then
+         if [[ "$ai_tool" == "claude" ]]; then
             echo "   Claude already runs in it"
-            ;;
-         zsh|-zsh|bash|-bash)
-            _bm_type_in_tab "$(_bm_tab_f "$row" 3)" "$(_bm_claude_cmd "$name" "$target" "$start")" || { echo "❌ Could not type into that tab"; return 1; }
-            echo "   Started Claude in it"
-            ;;
-         *)
-            echo "❌ It runs $job, so Claude was not started. Start it there yourself: claude"
-            return 1
-            ;;
-      esac
+         else
+            echo "   ${(C)ai_tool} already runs in it, so Claude was not started"
+         fi
+      elif _bm_job_is_shell "$job"; then
+         _bm_type_in_tab "$(_bm_tab_f "$row" 3)" "$(_bm_claude_cmd "$name" "$target" "$start")" || { echo "❌ Could not type into that tab"; return 1; }
+         echo "   Started Claude in it"
+      else
+         echo "❌ It runs $job, so Claude was not started. Start it there yourself: claude"
+         return 1
+      fi
       return 0
    done
 
-   _bm_open_tab "$name" "$target" "$start" || { echo "❌ Could not open a tab for '$name'"; return 1; }
-   if [[ -n "$start" ]]; then
+   if (( offer )); then
+      run_label="$(_bm_start_pick "$name" "a new tab")" || return 1
+      [[ "$run_label" == "-" ]] || run_cmd="$(_bm_start_cmd "$run_label" "$name")"
+   fi
+   _bm_open_tab "$name" "$target" "$start" "$run_cmd" || { echo "❌ Could not open a tab for '$name'"; return 1; }
+   if [[ -n "$run_cmd" ]]; then
+      echo "✅ No tab was in $name, so a new one is open, with $run_label"
+   elif [[ -n "$start" ]]; then
       echo "✅ No tab was in $name, so a new one is open, with Claude"
    else
       echo "✅ No tab was in $name, so a new one is open"
@@ -1045,7 +1277,11 @@ _bm_tabs_ls() {
    sessions="$(_bm_claude_sessions)"
 
    printf "  %3s  %-7s %-6s %s\n" "tab" "runs" "claude" "where"
-   local row session_state last_window="" windows=0 total=0 with_claude=0
+   # -- other_ai counts the tabs of each AI tool that is not Claude. Claude
+   # -- keeps its own count, of sessions that gave a word: those are the
+   # -- ones `bm tabs save` can bring back.
+   local row session_state ai_tool last_window="" windows=0 total=0 with_claude=0
+   local -A other_ai
    for row in "${(@f)tab_rows}"; do
       [[ -n "$row" ]] || continue
       # -- Tab numbers start again in each window, so say when one begins
@@ -1055,10 +1291,17 @@ _bm_tabs_ls() {
       fi
       session_state="$(_bm_session_f "$sessions" "$(_bm_tab_f "$row" 3)" 2)"
       [[ -n "$session_state" ]] && (( with_claude++ ))
+      if ai_tool="$(_bm_ai_of_job "$(_bm_tab_f "$row" 4)")" && [[ "$ai_tool" != "claude" ]]; then
+         (( other_ai[$ai_tool]++ ))
+      fi
       printf "  %3s  %-7s %-6s %s\n" "$(_bm_tab_f "$row" 2)" "$(_bm_tab_f "$row" 4)" "${session_state:--}" "$(_bm_name_for_folder "$(_bm_tab_f "$row" 5)")"
       (( total++ ))
    done
-   echo "📋 $total tabs, $with_claude with a Claude session"
+   local summary="$total tabs, $with_claude with a Claude session"
+   for ai_tool in "${BM_AI_TOOLS[@]}"; do
+      (( ${other_ai[$ai_tool]:-0} )) && summary+=", ${other_ai[$ai_tool]} with $ai_tool"
+   done
+   echo "📋 $summary"
 }
 
 # -- Every open tab next to what is known about its Claude session:
@@ -1135,7 +1378,7 @@ _bm_tabs_restore() {
       # -- Skip a tab where Claude runs now, and one nothing was saved for
       [[ -z "$(_bm_tab_f "$row" 3)" && -n "$saved_id" ]] || continue
       # -- Skip a tab that is not at a shell prompt
-      [[ "$(_bm_tab_f "$row" 2)" == (zsh|-zsh|bash|-bash) ]] || continue
+      _bm_job_is_shell "$(_bm_tab_f "$row" 2)" || continue
       where="$(_bm_name_for_folder "$(_bm_tab_f "$row" 5)")"
       # -- The file can be edited by hand and this id is typed into a shell,
       # -- so it may hold nothing but the characters of a session id
@@ -1245,6 +1488,7 @@ _bm_jump() {
    pwd > "$BOOKMARK_STACK"
    echo "📂 Jumping to: $target"
    cd -- "$target" || return 1
+   _bm_tab_follow "$matched_name"
 }
 
 # ============================================================================
@@ -1482,7 +1726,12 @@ bmback() {
    [[ -n "$prev" ]] || { echo "❌ No previous location saved"; return 1; }
    [[ -d "$prev" ]] || { echo "❌ Previous directory no longer exists: $prev"; return 1; }
    echo "⬅️  Returning to: $prev"
-   cd -- "$prev"
+   cd -- "$prev" || return 1
+   # -- The tab's name goes back too: the bookmark of that folder, or the
+   # -- folder's own name when it is no bookmark.
+   local back_name
+   back_name="$(BM_T="$prev" command awk -F'|' '$2 == ENVIRON["BM_T"] { print $1; exit }' "$BOOKMARKS_FILE" 2> /dev/null)"
+   _bm_tab_follow "${back_name:-${prev:t}}"
 }
 
 # ============================================================================

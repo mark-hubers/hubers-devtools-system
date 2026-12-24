@@ -22,9 +22,13 @@ test_bookmarks() {
     local prelude="
         T=\$(mktemp -d)
         export BOOKMARKS_FILE=\"\$T/bookmarks.txt\" BOOKMARK_STACK=\"\$T/stack.txt\"
+        export BM_START_FILE=\"\$T/bm-start.txt\"
         autoload -Uz compinit; compinit -u -d \"\$T/zcompdump\" 2>/dev/null
         source \"$src\" > /dev/null
         _bm_host() { echo thishost; }
+        ## No tty, so a jump names no tab. Without this, running the tests
+        ## in an iTerm2 tab would rename THAT tab after test bookmarks.
+        _bm_this_tty() { :; }
         ssh() { printf 'SSH-ARGS:'; printf ' [%s]' \"\$@\"; echo; }
         cleanup() { rm -rf \"\$T\"; }
     "
@@ -187,6 +191,7 @@ test_bookmarks() {
     if zsh -c "
         T=\$(mktemp -d)
         export BOOKMARKS_FILE=\"\$T/bookmarks.txt\" BOOKMARK_STACK=\"\$T/stack.txt\"
+        export BM_START_FILE=\"\$T/bm-start.txt\"
         printf 'ush:/tmp:0:1700000000\nold:/var:3:1700000001\n' > \"\$BOOKMARKS_FILE\"
         source \"$src\" > /dev/null
         [[ \"\$(grep -c '|' \"\$BOOKMARKS_FILE\")\" == 2 ]] || exit 1
@@ -524,8 +529,26 @@ test_bookmarks() {
     ## Mark: "what hard is i am force to remember all my names!"
     ## A fake fzf keeps what it was shown in menu.txt and picks the first row
     ## that holds \$FZF_PICK. A pick that matches no row is a cancelled menu.
+    ## The second list, what to start, is told apart by its prompt. It is
+    ## kept in startmenu.txt and answered by \$FZF_START. With no \$FZF_START
+    ## the first row is taken, and that row starts nothing.
+    local fake_fzf="
+        fzf() {
+            if [[ \"\$*\" == *'start> '* ]]; then
+                command tee \"\$T/startmenu.txt\" | command grep -m1 -F -- \"\${FZF_START:-just go}\"
+            else
+                command tee \"\$T/menu.txt\" | command grep -m1 -F -- \"\$FZF_PICK\"
+            fi
+        }
+    "
     if zsh -c "$prelude$fake_iterm
-        fzf() { command tee \"\$T/menu.txt\" | command grep -m1 -F -- \"\$FZF_PICK\"; }
+        $fake_fzf
+        ## a fake claude with no sessions, so the real one is never asked. The
+        ## what-to-start list (next test) gets its first row: start nothing
+        export CLAUDE_JSON=\"\$T/claude.json\"; print -r -- '[]' > \"\$CLAUDE_JSON\"
+        print -r -- '#!/bin/sh' > \"\$T/bin/claude\"
+        print -r -- 'cat \"\$CLAUDE_JSON\"' >> \"\$T/bin/claude\"
+        chmod +x \"\$T/bin/claude\"; rehash
         mkdir -p \"\$T/one\" \"\$T/three\"
         bm one \"\$T/one\" > /dev/null || exit 1
         bm three \"\$T/three\" > /dev/null || exit 1
@@ -534,7 +557,7 @@ test_bookmarks() {
         ## the menu: every local bookmark, the open one with its tab number,
         ## and no remote one. The row picked has no tab, so one is opened
         FZF_PICK=three bm tab > /dev/null || exit 1
-        grep -q \$'^one\ttab 4' \"\$T/menu.txt\" || exit 1
+        grep -qE \$'^one\tone +tab 4' \"\$T/menu.txt\" || exit 1
         grep -q \$'^three\t' \"\$T/menu.txt\" || exit 1
         grep -q 'tab 4' <(grep '^three' \"\$T/menu.txt\") && exit 1
         grep -q '^far' \"\$T/menu.txt\" && exit 1
@@ -563,6 +586,205 @@ test_bookmarks() {
         pass_test "bm tab with no name shows a pick list of the local bookmarks with their tab numbers, and goes to the one picked"
     else
         fail_test "bm tab with no name: the pick list is wrong, or the pick went to the wrong place"
+    fi
+
+    ## --- the pick list says where Claude runs, and offers to start it (2026-12-23) ---
+    ## Mark: "can we make it smart to see if claude is running in each of them
+    ## or not and can we have it ask like a yn if want ot start a claude code
+    ## sesson with session name?"
+    ## Then, the same hour: "should we make it detect if fact claude or copilot
+    ## and maybe later opencode?" and "for session that not have anything
+    ## running can i get a list of basic thing to start and it config what it
+    ## use as  args for the tools". So the y/n became a short list, read from
+    ## a file of his.
+    ## Five folders: one has a tab at a shell prompt, two a tab where Claude
+    ## is idle, four a tab that runs vim, five a tab that runs copilot, three
+    ## no tab.
+    if zsh -c "$prelude$fake_iterm
+        $fake_fzf
+        export CLAUDE_JSON=\"\$T/claude.json\"
+        print -r -- '[{\"pid\":222,\"status\":\"idle\",\"sessionId\":\"cccc-2\"}]' > \"\$CLAUDE_JSON\"
+        print -r -- '#!/bin/sh' > \"\$T/bin/claude\"
+        print -r -- 'cat \"\$CLAUDE_JSON\"' >> \"\$T/bin/claude\"
+        print -r -- '#!/bin/sh' > \"\$T/bin/ps\"
+        print -r -- 'case \"\$*\" in *\"-p 222\") echo ttys002 ;; esac' >> \"\$T/bin/ps\"
+        chmod +x \"\$T/bin/claude\" \"\$T/bin/ps\"; rehash
+        typed() { grep -A1 -xF \"\$1\" \"\$OSA_LOG\" | grep -qxF \"\$2\"; }
+        ## start over: empty log, and no start list left from the case before
+        fresh() { : > \"\$OSA_LOG\"; rm -f \"\$T/startmenu.txt\"; }
+        mkdir -p \"\$T/one\" \"\$T/two\" \"\$T/three\" \"\$T/four\" \"\$T/five\"
+        for b in one two three four five; do bm \$b \"\$T/\$b\" > /dev/null || exit 1; done
+        print -r -- \"w|4|/dev/ttys001|zsh|\$T/one\" > \"\$OSA_OPEN\"
+        print -r -- \"w|5|/dev/ttys002|claude|\$T/two\" >> \"\$OSA_OPEN\"
+        print -r -- \"w|6|/dev/ttys003|vim|\$T/four\" >> \"\$OSA_OPEN\"
+        print -r -- \"w|7|/dev/ttys004|copilot|\$T/five\" >> \"\$OSA_OPEN\"
+        ## the menu: a third column says what runs in the tab. Copilot is
+        ## known as an AI tool, not shown as some other program
+        FZF_PICK=__no_such_row__ bm tab > /dev/null 2>&1
+        ## (a row is name<TAB>the text shown; the name is what comes back)
+        grep -qxE \$'one\tone +tab 4 +no AI' \"\$T/menu.txt\" || exit 1
+        grep -qxE \$'two\ttwo +tab 5 +claude idle' \"\$T/menu.txt\" || exit 1
+        grep -qxE \$'four\tfour +tab 6 +runs vim' \"\$T/menu.txt\" || exit 1
+        grep -qxE \$'five\tfive +tab 7 +copilot' \"\$T/menu.txt\" || exit 1
+        grep -qxE \$'three\tthree +-' \"\$T/menu.txt\" || exit 1
+        ## the tab list counts it too
+        out=\$(bm tabs ls) || exit 1
+        [[ \"\$out\" == *'4 tabs, 1 with a Claude session, 1 with copilot'* ]] || exit 1
+        ## the columns sit close: no long look sideways. The first real menu
+        ## had the Claude word at column 52. Longest name here is 5 letters.
+        awk -F'\t' '\$1 == \"two\" { exit (index(\$2, \"claude idle\") <= 20 ? 0 : 1) }' \"\$T/menu.txt\" || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        ## no tab, and claude picked from the start list. The list: its first
+        ## row starts nothing, and each tool has the bookmark's name filled in
+        fresh
+        FZF_START=claude FZF_PICK=three bm tab > /dev/null || exit 1
+        head -1 \"\$T/startmenu.txt\" | grep -q \$'^-\t.*just go' || exit 1
+        grep \$'^claude\t' \"\$T/startmenu.txt\" | grep -qF \"claude --name 'three'\" || exit 1
+        grep \$'^copilot\t' \"\$T/startmenu.txt\" | grep -qF \"copilot --name 'three'\" || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three) && claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        ## the file the list comes from was written, for him to change
+        grep -q '^claude' \"\$BM_START_FILE\" || exit 1
+        ## no tab, the first row taken: the new tab opens with nothing started
+        fresh
+        FZF_PICK=three bm tab > /dev/null || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three)\" \"\$OSA_LOG\" || exit 1
+        ## a tab at a shell prompt, copilot picked: go there, and it is typed in
+        fresh
+        FZF_START=copilot FZF_PICK=one bm tab > /dev/null || exit 1
+        grep -qxF '/dev/ttys001' \"\$OSA_LOG\" || exit 1
+        typed /dev/ttys001 \"copilot --name 'one'\" || exit 1
+        ## the same, the first row taken: go there, nothing typed
+        fresh
+        FZF_PICK=one bm tab > /dev/null || exit 1
+        grep -qxF '/dev/ttys001' \"\$OSA_LOG\" || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## the start list closed with Escape: nothing at all happens
+        fresh
+        FZF_START=__no_such_row__ FZF_PICK=one bm tab > /dev/null 2>&1 && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## Claude runs there already: no list, nothing typed
+        fresh
+        FZF_START=claude FZF_PICK=two bm tab > /dev/null || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        grep -qxF '/dev/ttys002' \"\$OSA_LOG\" || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## Copilot runs there: the same
+        fresh
+        FZF_START=claude FZF_PICK=five bm tab > /dev/null || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        grep -qxF '/dev/ttys004' \"\$OSA_LOG\" || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## something else runs there: no list, he is only going there, and it is a success
+        fresh
+        FZF_START=claude FZF_PICK=four bm tab > /dev/null || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## a name typed by hand gets no list
+        fresh
+        FZF_START=claude bm tab one > /dev/null || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## --claude was given: that is the answer, so no list
+        fresh
+        FZF_START=copilot FZF_PICK=three bm tab --claude > /dev/null || exit 1
+        [[ ! -e \"\$T/startmenu.txt\" ]] || exit 1
+        grep -qF \"claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        ## --claude on a tab where Copilot runs: said, nothing typed, no failure
+        fresh
+        out=\$(bm tab five --claude) || exit 1
+        [[ \"\$out\" == *'Copilot already runs'* ]] || exit 1
+        grep -qF -- '--name' \"\$OSA_LOG\" && exit 1
+        ## his own file: his rows are the list, his args are used, a comment
+        ## and a line with no bar are skipped, and the file is left as he wrote it
+        print -r -- '# mine' > \"\$BM_START_FILE\"
+        print -r -- 'lazy | lazygit' >> \"\$BM_START_FILE\"
+        print -r -- 'claude | claude --name {name} --model best' >> \"\$BM_START_FILE\"
+        print -r -- 'no bar here' >> \"\$BM_START_FILE\"
+        sum=\$(cksum < \"\$BM_START_FILE\")
+        fresh
+        FZF_START=lazy FZF_PICK=one bm tab > /dev/null || exit 1
+        typed /dev/ttys001 'lazygit' || exit 1
+        grep -q \$'^copilot\t' \"\$T/startmenu.txt\" && exit 1
+        grep -q 'no bar' \"\$T/startmenu.txt\" && exit 1
+        grep -q 'mine' \"\$T/startmenu.txt\" && exit 1
+        grep \$'^claude\t' \"\$T/startmenu.txt\" | grep -qF \"claude --name 'one' --model best\" || exit 1
+        fresh
+        bm tab three --claude > /dev/null || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three) && claude --name 'three' --model best\" \"\$OSA_LOG\" || exit 1
+        [[ \"\$(cksum < \"\$BM_START_FILE\")\" == \"\$sum\" ]] || exit 1
+        ## his file has no claude row: --claude still starts a plain named claude
+        print -r -- 'lazy | lazygit' > \"\$BM_START_FILE\"
+        fresh
+        bm tab three --claude > /dev/null || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three) && claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "the pick list tells Claude and Copilot from other programs, and offers his own list of things to start where nothing runs"
+    else
+        fail_test "the pick list: the AI column is wrong, or the list of things to start is wrong or was shown when it should not be"
+    fi
+
+    ## --- a jump in an iTerm2 tab takes the tab's name with it (2026-12-24) ---
+    ## Mark had a tab opened for gh_platform, did \`bm melanoma\` in it, and the
+    ## tab bar still said gh_platform. The name is set by a script that looks
+    ## the tab up by its tty. That took 517 ms for real with 17 tabs, so it
+    ## runs behind the jump: the fake osascript here sleeps a second, and the
+    ## jump must still come back at once.
+    if zsh -c "$prelude$fake_iterm
+        zmodload zsh/datetime
+        print -r -- '#!/bin/sh' > \"\$T/bin/osascript\"
+        print -r -- 'sleep 1; printf \"%s\\n\" \"\$@\" >> \"\$OSA_LOG\"' >> \"\$T/bin/osascript\"
+        _bm_this_tty() { print -r -- /dev/ttys009; }
+        ## wait for the script that runs behind the jump, at most 5 seconds
+        named() { local i; for i in {1..50}; do grep -A1 -xF /dev/ttys009 \"\$OSA_LOG\" 2>/dev/null | grep -qxF \"\$1\" && return 0; sleep 0.1; done; return 1; }
+        mkdir -p \"\$T/one\" \"\$T/three\" \"\$T/plain\"
+        bm one \"\$T/one\" > /dev/null || exit 1
+        bm three \"\$T/three\" > /dev/null || exit 1
+        ## a jump: the tab of this shell is named after the bookmark, and
+        ## the jump does not wait for it
+        : > \"\$OSA_LOG\"; cd /
+        t=\$EPOCHREALTIME
+        bm three > /dev/null || exit 1
+        (( EPOCHREALTIME - t < 0.7 )) || exit 1
+        [[ \"\$PWD\" == \"\$T/three\" ]] || exit 1
+        named three || exit 1
+        ## the script leaves a tab alone that has a title typed by hand
+        grep -qF 'tab.titleOverride' \"\$OSA_LOG\" || exit 1
+        ## a fuzzy jump names it after the bookmark found, not the letters typed
+        : > \"\$OSA_LOG\"; cd /
+        bm thr > /dev/null || exit 1
+        named three || exit 1
+        ## back: the name goes back too. A folder that is no bookmark gives its own name
+        : > \"\$OSA_LOG\"; cd \"\$T/one\"
+        bm three > /dev/null || exit 1
+        named three || exit 1
+        : > \"\$OSA_LOG\"
+        bm back > /dev/null || exit 1
+        named one || exit 1
+        : > \"\$OSA_LOG\"; cd \"\$T/plain\"
+        bm three > /dev/null || exit 1
+        named three || exit 1
+        : > \"\$OSA_LOG\"
+        bm back > /dev/null || exit 1
+        named plain || exit 1
+        ## a jump that fails names nothing
+        : > \"\$OSA_LOG\"
+        bm nosuchbookmark > /dev/null 2>&1 && exit 1
+        sleep 1.5; [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## not in iTerm2: nothing is asked of it
+        : > \"\$OSA_LOG\"; cd /
+        TERM_PROGRAM=Apple_Terminal bm three > /dev/null || exit 1
+        sleep 1.5; [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## no tty (a script, a pipe): the same
+        _bm_this_tty() { :; }
+        : > \"\$OSA_LOG\"; cd /
+        bm three > /dev/null || exit 1
+        sleep 1.5; [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "a jump in an iTerm2 tab names the tab after the bookmark, behind the jump, and bm back names it back"
+    else
+        fail_test "a jump did not name its tab, or waited for it, or named one when it should not"
     fi
 
     ## --- the list and the menu: group, mark and order for every kind of row (2026-12-23) ---

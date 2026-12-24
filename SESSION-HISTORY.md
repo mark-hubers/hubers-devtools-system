@@ -45,6 +45,85 @@ The menu was drawn for real on a throwaway tmux screen (31 rows, `gh_runners`
 shown with "tab 14", typing narrowed it, Escape did nothing). Nobody has
 pressed Enter in the real menu yet. Installed on the Studio. Not committed.
 
+Same day, 18:47: the pick list is committed (`c28c6d5`) and on the MacBook. He
+pressed Enter in the real menu and it worked ("that bm tab listoing works!").
+Then he asked for two more things, built the same hour:
+- The menu has a third column for a bookmark that has a tab: `claude idle`,
+  `claude busy`, `claude` (runs, gave no word, as a session moved to the
+  background does), `no claude` (a shell prompt), `runs vim`.
+- After a pick, where no Claude runs and one could start (a shell prompt, or no
+  tab yet), it asks y/n, here, before it switches tabs. Yes starts Claude named
+  after the bookmark. No question when `--claude` was given, when Claude or
+  another program has the tab, or when the name was typed by hand.
+The first real menu had the Claude word at column 52. Too far sideways for a
+narrow field. The columns are now packed to the longest name (column 28 on the
+Studio) and a test holds that. Typing `no claude` or `idle` in the menu narrows
+to those rows. The menu and both questions were drawn for real on a throwaway
+tmux screen and cancelled with Ctrl-C. Nobody has answered y in the real one
+yet. Installed on the Studio. Not committed, not on the MacBook.
+
+Same day, about 19:40: he started Copilot in tab 8 and asked for two things.
+Both built, and they replace the y/n above.
+- DETECT. `BM_AI_TOOLS=(claude copilot opencode)` near the top of
+  `bookmarks.zsh`. iTerm2 already gave the job name `copilot`; `bm` now knows
+  it is an AI tool. The menu says `copilot`, a shell prompt says `no AI`,
+  `bm tabs ls` ends "5 with a Claude session, 1 with copilot", and
+  `bm tab NAME --claude` on a Copilot tab says so and does not fail. Only
+  Claude reports idle and busy. opencode is installed on neither Mac, so that
+  word has never met a real tab.
+- A LIST OF THINGS TO START. After a pick where nothing runs, a second short
+  list: first row "just go there", then the rows of HIS file,
+  `~/.zsh/bookmarks-start.txt` (`label | command`, `{name}` = the bookmark's
+  name, quoted). Written once with a claude and a copilot row, never written
+  again. Its claude row is also what `--claude` runs, here and in
+  `bm tabs TAG --claude`. Escape in the list stops everything, the switch too.
+  `copilot --name` is from Copilot CLI's own `--help` (1.0.129); nobody has
+  started one that way yet.
+The file is not in the repo and the installer does not ship it: each Mac writes
+its own on first use. Both lists were drawn for real on a throwaway tmux screen
+and closed with Escape. Nobody has picked a start row in the real one yet.
+Installed on the Studio. Not committed, not on the MacBook.
+
+2026-12-24, early: "most works good so far", after his own run of the pick
+list and the start list. Then: a tab opened for gh_platform, `bm melanoma` typed
+in it, and the tab bar still said gh_platform. Built: a jump made with `bm`
+(and `bm back`) names the tab this shell sits in after the bookmark it landed
+on. A folder that is no bookmark gives its own last part.
+- A tab with a title typed by hand is never touched. 13 of his 17 tabs have one.
+- The lookup by tty took 517 ms with 17 tabs, so it runs behind the jump. The
+  jump itself came back in 2 ms.
+- The title escape codes were tried again and still move nothing.
+- A plain `cd` does not rename. Only a jump made with `bm`.
+- The tests stub `_bm_this_tty` to nothing in the shared prelude. Without that,
+  a test run inside an iTerm2 tab would rename that tab after test bookmarks.
+Run for real through the installed function: tab 17 took a throwaway name, then
+`melanoma`; tab 4 (typed title `nexus`) did not change. My first real check
+passed an empty tty and so proved nothing; the second one is the real one.
+Nobody has typed a jump by hand with it yet. Installed on the Studio. Not
+committed, not on the MacBook.
+
+Same day, about 20:10: GHE sent two asks for `bm`. NOT built. Mark's yes was
+said in the GHE session, to GHE's three-part proposal, and he has not said it
+here. His words there, read from that transcript: "can we somehow make some
+decs for each of the main GH things and session and grouping what goes in what
+that i can someow ref easy in many of the sessions or we add that to bm?"
+- ASK 1: a one-line description per bookmark, shown in a listing. The gh text
+  lives in `~/hubers_ai_tasks/alvaria/github/GH-AREAS.md`. My view: `bm` keeps
+  its own short label (a seventh field) and never reads a work page; show it
+  in the `bm tab` pick list and in `bm ls TAG`, under or in place of the path,
+  not as more width on one line. A label can drift from the page. That is the
+  price, and it should be said.
+- ASK 2: add or drop ONE tag: `bm tag NAME +now`, `bm tag NAME -now`. Today
+  `bm tag` replaces the whole list. Small, and no change to the file format.
+GHE also retagged the 16 gh bookmarks with `bm tag` (gh plus one of wf,
+runners, admin, people). Checked from here: 36 lines, all six fields, `bm ls
+gh` 16 rows, `bmcheck` 0 broken, 0 malformed. The MacBook's file does not have
+these tags; the two files are not synced by anything.
+
+Ideas he asked for, none built: sessions that wait on him first in the menu;
+background sessions with no tab shown and joined from the menu; the Studio's
+sessions in the MacBook's menu.
+
 Mark runs these. Nobody else can. They open and select real iTerm2 tabs.
 - [ ] MARK: one tab the new way: `bm tab gh_runners --claude` (or without
       `--claude` for a tab with no Claude in it). Proves the plain
