@@ -370,8 +370,18 @@ test_bookmarks() {
         bm tag one grp > /dev/null || exit 1
         out=\$(bm tab grp 2>&1) && exit 1
         [[ \"\$out\" == *'bm tabs grp'* ]] || exit 1
-        out=\$(bm tab ls 2>&1) && exit 1
-        [[ \"\$out\" == *'bm tabs ls'* ]] || exit 1
+        ## `bm tab ls` and `bm tab list` are what he typed to see what there
+        ## is (Mark, 2026-12-23). Until that day they only pointed to
+        ## `bm tabs ls`. Now they show that list. `save` and `restore` still
+        ## only point: those two act.
+        out=\$(bm tab ls 2>&1) || exit 1
+        [[ \"\$out\" == *'3 tabs'* ]] || exit 1
+        out=\$(bm tab list 2>&1) || exit 1
+        [[ \"\$out\" == *'3 tabs'* ]] || exit 1
+        out=\$(bm tabs list 2>&1) || exit 1
+        [[ \"\$out\" == *'3 tabs'* ]] || exit 1
+        out=\$(bm tab save 2>&1) && exit 1
+        [[ \"\$out\" == *'bm tabs save'* ]] || exit 1
         out=\$(bm tabs two 2>&1) && exit 1
         [[ \"\$out\" == *'bm tab two'* ]] || exit 1
         out=\$(bm tabs nosuchtag 2>&1) && exit 1
@@ -508,6 +518,51 @@ test_bookmarks() {
         pass_test "bm tab NAME --claude starts Claude in a new tab or at a shell prompt, and types nothing into a tab that is busy"
     else
         fail_test "bm tab NAME --claude started Claude in the wrong place, or typed into a busy tab"
+    fi
+
+    ## --- bm tab with no name: a pick list, so no name has to be remembered (2026-12-23) ---
+    ## Mark: "what hard is i am force to remember all my names!"
+    ## A fake fzf keeps what it was shown in menu.txt and picks the first row
+    ## that holds \$FZF_PICK. A pick that matches no row is a cancelled menu.
+    if zsh -c "$prelude$fake_iterm
+        fzf() { command tee \"\$T/menu.txt\" | command grep -m1 -F -- \"\$FZF_PICK\"; }
+        mkdir -p \"\$T/one\" \"\$T/three\"
+        bm one \"\$T/one\" > /dev/null || exit 1
+        bm three \"\$T/three\" > /dev/null || exit 1
+        bm far somehost:/srv > /dev/null || exit 1
+        print -r -- \"w|4|/dev/ttys001|zsh|\$T/one\" > \"\$OSA_OPEN\"
+        ## the menu: every local bookmark, the open one with its tab number,
+        ## and no remote one. The row picked has no tab, so one is opened
+        FZF_PICK=three bm tab > /dev/null || exit 1
+        grep -q \$'^one\ttab 4' \"\$T/menu.txt\" || exit 1
+        grep -q \$'^three\t' \"\$T/menu.txt\" || exit 1
+        grep -q 'tab 4' <(grep '^three' \"\$T/menu.txt\") && exit 1
+        grep -q '^far' \"\$T/menu.txt\" && exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" || exit 1
+        grep -qxF \"cd '\$T/three' && \$(hello three)\" \"\$OSA_LOG\" || exit 1
+        ## picking the one that is open goes to its tab, and opens nothing
+        : > \"\$OSA_LOG\"
+        out=\$(FZF_PICK=one bm tab) || exit 1
+        grep -qxF '/dev/ttys001' \"\$OSA_LOG\" || exit 1
+        grep -q 'create tab' \"\$OSA_LOG\" && exit 1
+        [[ \"\$out\" == *'one is tab 4'* ]] || exit 1
+        ## --claude goes with the pick
+        : > \"\$OSA_LOG\"
+        FZF_PICK=three bm tab --claude > /dev/null || exit 1
+        grep -qF \"claude --name 'three'\" \"\$OSA_LOG\" || exit 1
+        ## a cancelled menu does nothing and is not a success
+        : > \"\$OSA_LOG\"
+        FZF_PICK=__no_such_row__ bm tab > /dev/null 2>&1 && exit 1
+        [[ ! -s \"\$OSA_LOG\" ]] || exit 1
+        ## outside iTerm2 no menu is shown
+        rm -f \"\$T/menu.txt\"
+        TERM_PROGRAM=Apple_Terminal FZF_PICK=one bm tab > /dev/null 2>&1 && exit 1
+        [[ ! -e \"\$T/menu.txt\" ]] || exit 1
+        cleanup; exit 0
+    " > /dev/null 2>&1; then
+        pass_test "bm tab with no name shows a pick list of the local bookmarks with their tab numbers, and goes to the one picked"
+    else
+        fail_test "bm tab with no name: the pick list is wrong, or the pick went to the wrong place"
     fi
 
     ## --- the list and the menu: group, mark and order for every kind of row (2026-12-23) ---

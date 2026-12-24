@@ -16,6 +16,7 @@
 #   bm tabs <tag> [--claude | --continue] [--dry]
 #                             One iTerm2 tab per bookmark with that tag; a
 #                             folder that already has a tab is skipped
+#   bm tab                    Pick a bookmark from a menu, then as below
 #   bm tab <name> [--claude]  Go to the iTerm2 tab already in that folder,
 #                             or open one. --claude also starts claude in it
 #                             (tab = one bookmark's tab. tabs = all of them)
@@ -427,6 +428,7 @@ FILTER / ORGANISE:
   bm scope <name> here|any|<host>
 
 TABS (iTerm2 only):
+  bm tab                     Pick a bookmark from a menu, then as below
   bm tab <name>              Go to the tab already in that bookmark's folder
                              (opens one if there is none)
      ... --claude            Also start claude in it, named after the bookmark.
@@ -625,7 +627,7 @@ _bm_scope() {
 # --        bm tabs ls | save | restore   (so those three cannot be tags here)
 _bm_tabs() {
    case "$1" in
-      ls)      shift; _bm_tabs_ls "$@"; return $? ;;
+      ls|list) shift; _bm_tabs_ls "$@"; return $? ;;
       save)    shift; _bm_tabs_save "$@"; return $? ;;
       restore) shift; _bm_tabs_restore "$@"; return $? ;;
    esac
@@ -899,6 +901,51 @@ _bm_name_for_folder() {
    print -r -- "${name:-${1/#$HOME/~}}"
 }
 
+# -- A menu of the bookmarks that are folders on this Mac, each with the
+# -- number of the tab that sits in it, or "-" when no tab does. Prints the
+# -- name picked. <tab rows> is what _bm_iterm_tabs gave. Name order, the
+# -- same order `bm tab <TAB>` lists them in. Two short columns and no
+# -- preview pane: nothing to scan sideways for.
+# -- Usage: _bm_tab_pick <tab rows> <start>
+_bm_tab_pick() {
+   local tab_rows="$1" start="$2"
+   local row
+   local -a open_folders open_numbers
+   for row in "${(@f)tab_rows}"; do
+      [[ -n "$row" ]] || continue
+      open_folders+=("$(_bm_tab_f "$row" 5)")
+      open_numbers+=("$(_bm_tab_f "$row" 2)")
+   done
+
+   local line menu="" i
+   local -a parts
+   while IFS= read -r line; do
+      parts=("${(@s:|:)line}")
+      [[ -d "${parts[2]}" ]] || continue
+      # -- (Ie) = position of an exact match, 0 when no tab is in the folder
+      i=${open_folders[(Ie)${parts[2]}]}
+      if (( i )); then
+         menu+="${parts[1]}"$'\t'"tab ${open_numbers[$i]}"$'\n'
+      else
+         menu+="${parts[1]}"$'\t'"-"$'\n'
+      fi
+   done < <(_bm_rows | command sort -t'|' -k1,1)
+   [[ -n "$menu" ]] || { echo "❌ No bookmark on this Mac is a folder" >&2; return 1; }
+
+   if ! command -v fzf &> /dev/null; then
+      echo "Usage: bm tab <name> [--claude]     The names (install fzf to pick from a menu):" >&2
+      print -rn -- "$menu" | command awk -F'\t' '{ printf "   %-24s %s\n", $1, $2 }' >&2
+      return 1
+   fi
+   local header="Enter = go to its tab, or open one"
+   [[ -n "$start" ]] && header="Enter = go to its tab, or open one. Claude starts in it"
+   local pick
+   pick="$(print -rn -- "$menu" | fzf --height=60% --reverse --delimiter='\t' --with-nth=1,2 --tabstop=26 \
+      --prompt='tab> ' --header="$header")"
+   [[ -n "$pick" ]] || return 1
+   print -r -- "${pick%%$'\t'*}"
+}
+
 # -- Go to the iTerm2 tab that already sits in a bookmark's folder. With 15
 # -- tabs open, finding the right one by eye is the slow part. When no tab
 # -- is in the folder, a new one is opened there.
@@ -909,7 +956,7 @@ _bm_name_for_folder() {
 # --   a tab that runs anything else (an editor, tmux): go there, nothing is
 # --   typed, and it says so. A line typed into a running program lands in
 # --   that program, not in a shell.
-# -- Usage: bm tab <name> [--claude]
+# -- Usage: bm tab [<name>] [--claude]      no name = pick from a menu
 _bm_tab() {
    local name="" start="" a
    for a in "$@"; do
@@ -919,16 +966,30 @@ _bm_tab() {
          *)        name="$a" ;;
       esac
    done
-   [[ -n "$name" ]] || { echo "Usage: bm tab <name> [--claude]"; return 1; }
-   name="$(_bm_trim_name "$name")"
    [[ "$TERM_PROGRAM" == "iTerm.app" ]] || { echo "❌ bm tab only works from inside iTerm2"; return 1; }
+
+   # -- No name given: pick one from a menu. Nobody should have to remember
+   # -- 36 names (Mark, 2026-12-23). The tab list read for the menu is kept
+   # -- and used again below, so iTerm2 is asked once.
+   local tab_rows=""
+   if [[ -z "$name" ]]; then
+      tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
+      name="$(_bm_tab_pick "$tab_rows" "$start")" || return 1
+   fi
+   name="$(_bm_trim_name "$name")"
 
    local line target
    line="$(_bm_get "$name")"
    if [[ -z "$line" ]]; then
+      # -- `bm tab ls` and `bm tab list` are what gets typed to see what
+      # -- there is. They show the open tabs, as `bm tabs ls` does.
+      if [[ "$name" == (ls|list) ]]; then
+         _bm_tabs_ls
+         return $?
+      fi
       # -- `tab` and `tabs` are one letter apart. Say so when the word given
-      # -- belongs to `tabs`: one of its commands, or a tag.
-      if [[ "$name" == (ls|save|restore) || -n "$(_bm_rows "$name")" ]]; then
+      # -- belongs to `tabs`: one of its commands that act, or a tag.
+      if [[ "$name" == (save|restore) || -n "$(_bm_rows "$name")" ]]; then
          echo "❌ '$name' is not a bookmark. With an s: bm tabs $name"
       else
          echo "❌ Bookmark '$name' not found on this Mac"
@@ -938,8 +999,10 @@ _bm_tab() {
    target="$(_bm_f "$line" 2)"
    [[ -d "$target" ]] || { echo "❌ '$name' is not a folder on this Mac: $target"; return 1; }
 
-   local tab_rows row
-   tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
+   local row
+   if [[ -z "$tab_rows" ]]; then
+      tab_rows="$(_bm_iterm_tabs)" || { echo "❌ iTerm2 did not say which tabs are open"; return 1; }
+   fi
    for row in "${(@f)tab_rows}"; do
       [[ "$(_bm_tab_f "$row" 5)" == "$target" ]] || continue
       _bm_select_tab "$(_bm_tab_f "$row" 3)" || { echo "❌ Could not switch to tab $(_bm_tab_f "$row" 2)"; return 1; }

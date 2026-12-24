@@ -32,6 +32,19 @@ name with a trailing , . ; or : as the bookmark when the name as typed does not
 exist, and say so ("'gh_runners,' read as 'gh_runners'"). Installed on the
 Studio. Not committed, not on the MacBook.
 
+Same day, 17:50: he typed `bm tab`, `bm tab list`, `bm tab ls` and got a usage
+line and two errors. His words: "what hard is i am force to remember all my
+names!" Built on that:
+- `bm tab` with no name shows a menu of the bookmarks that are folders on this
+  Mac, each with its tab number or "-". Enter goes there. `--claude` goes with
+  the pick. Two columns, no preview pane.
+- `bm tab ls` and `bm tab list` show the open tabs, as `bm tabs ls` does. They
+  used to only point to it. `bm tabs list` works too. `save` and `restore`
+  still only point: those act.
+The menu was drawn for real on a throwaway tmux screen (31 rows, `gh_runners`
+shown with "tab 14", typing narrowed it, Escape did nothing). Nobody has
+pressed Enter in the real menu yet. Installed on the Studio. Not committed.
+
 Mark runs these. Nobody else can. They open and select real iTerm2 tabs.
 - [ ] MARK: one tab the new way: `bm tab gh_runners --claude` (or without
       `--claude` for a tab with no Claude in it). Proves the plain
