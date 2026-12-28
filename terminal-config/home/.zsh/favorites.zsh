@@ -29,11 +29,23 @@ th git             | Git reference                 || th ssh          | SSH tunn
 th fzf             | FZF guide                     || th aws          | AWS toolkit help
 #
 #= NAVIGATION
-cd ... / cd ....   | Up 2 / up 3 levels            || bm <n>          | Jump (here=cd, elsewhere=ssh)
-bm                 | fzf menu, grouped by where    || bm <n> . --tag t| Save current dir (this Mac)
-bm <n> . --any     | Save; exists on every Mac     || bm ls [tag]     | List: THIS MAC / OTHER / REMOTE
-bm w host:/path    | Remote host bookmark          || bm scope <n> any| Mark as present on all Macs
-z <partial>        | Smart jump (zoxide)           || bmcode <n>      | Open bookmark in VS Code
+cd ... / cd ....   | Up 2 / up 3 levels            || z <partial>     | Smart jump (zoxide)
+bm <n>             | Jump to a bookmark            || fav bookmarks   | All the bm commands
+#
+#= BOOKMARKS & TABS
+bm <n>             | Jump (here=cd, elsewhere=ssh) || bm              | Pick from the list
+bm <n>/<sub>       | Jump to a folder under it     || ~<n>            | Its folder, in any command
+bm <n> .           | Save this folder (this Mac)   || bm <n> . --any  | Save; same on every Mac
+bm ls [label]      | This Mac's list               || bm ls @<mac>    | The other Mac's, read live
+bm note <n> words  | A short note on a bookmark    || bm here         | Which bookmark is this?
+bm tab             | Pick one, go to its tab       || bm tab <n>      | Straight to its tab
+bm tabs ls         | Every tab and what runs in it || bm waiting      | AI sessions waiting on you
+bm next            | Go to the one that waits      || bm peek <n>     | Print that tab's last lines
+bm label <n> +a -b | Add or drop a label           || bm labels       | Each label and its bookmarks
+bm tabs <label>    | A tab per bookmark with it    || bm tree <dir>   | Bookmark each folder in it
+bm scope <n> any   | Mark as the same on all Macs  || bm w host:/path | Remote host bookmark
+bm undo            | Take back the last change     || bm check        | Which folders are still there
+bm help            | All of it, with examples      || bmcode <n>      | Open bookmark in VS Code
 #
 #= SSH & REMOTE
 socks <host>       | SOCKS proxy (browse via host) || tunnels         | List active tunnels

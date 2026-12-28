@@ -167,7 +167,7 @@ ADDITIONAL CLAUDE.MD FEATURES
 ================================================================================
 The sections below show what else you can add to CLAUDE.md files.
 Uncomment and customize any that are useful.
-See ~/hubers-docs/tools/CLAUDE-MD-GUIDE.md for full documentation.
+See ~/hubers-docs/ai/claude-md-guide.md for full documentation.
 ================================================================================
 -->
 

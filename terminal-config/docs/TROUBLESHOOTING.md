@@ -8,7 +8,8 @@ Common issues and how to fix them.
 
 ### A tool was just updated and this tab still runs the old one
 
-Example, 2026-12-22: `bm go gh_runners` said `Directory not found: gh_runners`.
+Example, 2026-12-22: `bm go gh_runners` (the command is now `bm tab gh_runners`)
+said `Directory not found: gh_runners`.
 The new `bm` was on disk. The tab had started before it.
 
 **Cause:** A shell reads its files once, when the tab starts.
@@ -315,7 +316,8 @@ chmod +x ~/.zsh/*.zsh
 ```bash
 # 1. Backup your customizations:
 cp ~/.zsh/my-favorites.txt ~/backup-favorites.txt
-cp ~/.zsh-bookmarks ~/backup-bookmarks.txt
+cp ~/.zsh/bookmarks.txt ~/backup-bookmarks.txt
+cp ~/.zsh/bookmarks-start.txt ~/backup-bookmarks-start.txt
 cp ~/.zshrc ~/backup-zshrc.txt
 
 # 2. Remove old files:
@@ -328,7 +330,8 @@ cd ~/hubers-devtools-system/terminal-config
 
 # 4. Restore your customizations:
 cp ~/backup-favorites.txt ~/.zsh/my-favorites.txt
-cp ~/backup-bookmarks.txt ~/.zsh-bookmarks
+cp ~/backup-bookmarks.txt ~/.zsh/bookmarks.txt
+cp ~/backup-bookmarks-start.txt ~/.zsh/bookmarks-start.txt
 
 # 5. Open a new terminal
 ```
