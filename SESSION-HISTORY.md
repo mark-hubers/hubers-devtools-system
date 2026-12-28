@@ -534,6 +534,21 @@ NOT committed (no commit word). NOT on the MacBook (it did not answer ssh).
   `bin/whisper-*`, `reports/cursor-reviews/`, `reports/history/`.
   NOT RUN FOR REAL YET, his to try: `bm next`, `bm tree`, `bm prune`,
   `bm undo` with something to undo, two iTerm2 windows.
+- BANNER, same day, found while installing on the MacBook: (1) the row
+  `bm help | All of it, with examples` was no longer true after the help
+  split. It is now `bm help | The everyday ones, one screen` and
+  `bm help all | Every command, examples`, in the template and in the
+  Studio's `my-favorites.txt` (copy kept as
+  `my-favorites.txt.before-help-2026-12-28`). `bmcode` left the banner
+  to make room; the command is still there. (2) The installer adds a
+  section the banner file lacks, by its heading, at the END. On the
+  MacBook that put BOOKMARKS & TABS last and left five older bm rows in
+  NAVIGATION (the word "tag"). Its two sections were set to the
+  Studio's, in the Studio's place, with a one-time script; a copy of
+  its file from before is next to it (`.before-bm-2026-12-28`).
+  KNOWN LIMIT of the installer, not changed: it never updates a section
+  that is already in a banner file, so a changed row in the template
+  does not reach a Mac that has that section.
 - DONE 2026-12-28: the MacBook's names were checked against the new command words
   (next, peek, note, here, tree); the Studio's 36 have none of them.
 

@@ -45,7 +45,7 @@ bm label <n> +a -b | Add or drop a label           || bm labels       | Each lab
 bm tabs <label>    | A tab per bookmark with it    || bm tree <dir>   | Bookmark each folder in it
 bm scope <n> any   | Mark as the same on all Macs  || bm w host:/path | Remote host bookmark
 bm undo            | Take back the last change     || bm check        | Which folders are still there
-bm help            | All of it, with examples      || bmcode <n>      | Open bookmark in VS Code
+bm help            | The everyday ones, one screen || bm help all     | Every command, examples
 #
 #= SSH & REMOTE
 socks <host>       | SOCKS proxy (browse via host) || tunnels         | List active tunnels
